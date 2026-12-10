@@ -1,0 +1,21 @@
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "cf-dash"
+version = "0.1.0"
+description = "A small, phone-friendly Cloudflare domain manager"
+requires-python = ">=3.13"
+dependencies = [
+    "litestar[standard]>=2.12",
+    "msgspec>=0.18",
+    "httpx>=0.27",
+    "advanced-alchemy>=1.12.0",
+    "sqlalchemy[asyncio]>=2.0.40",
+    "asyncpg>=0.29.0",
+    "cryptography>=42.0.0",
+]
+
+[project.scripts]
+cf-dash = "cf_dash.app:main"

@@ -1,0 +1,15 @@
+{
+  "name": "Domains",
+  "short_name": "Domains",
+  "description": "Manage DNS and settings for my Cloudflare domains",
+  "start_url": "/private/cf/",
+  "scope": "/private/cf/",
+  "display": "standalone",
+  "background_color": "#16161a",
+  "theme_color": "#f6821f",
+  "icons": [
+    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml"},
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}
