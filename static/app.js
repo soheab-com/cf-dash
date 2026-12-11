@@ -13,6 +13,9 @@ const ICONS = {
   lock: '<svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
   bolt: '<svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>',
   shield: '<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>',
+  redirect: '<svg viewBox="0 0 24 24"><path d="M4 7h11a5 5 0 0 1 0 10H9M4 7l4-4M4 7l4 4"/></svg>',
+  upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
@@ -54,6 +57,7 @@ const state = {
   zones: null,
   zone: {},       // id -> zone
   dns: {},        // id -> records
+  redirects: {},  // id -> redirect rules
   settings: {},   // id -> settings
   dnsFilter: { q: "", type: "All" },
   days: 7,
@@ -73,7 +77,7 @@ $("#back").onclick = () => go("#/");
 $("#refresh").onclick = async () => {
   const btn = $("#refresh");
   btn.classList.add("spin");
-  state.zones = null; state.dns = {}; state.settings = {}; state.zone = {};
+  state.zones = null; state.dns = {}; state.settings = {}; state.zone = {}; state.redirects = {};
   await render().catch(() => {});
   btn.classList.remove("spin");
 };
@@ -113,7 +117,7 @@ function renderConnect() {
       <div class="or">or use an API token</div>` : `<div class="section-title">Use an API token</div>`}
     <div class="card steps">
       <div class="step"><div>
-        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zone read, DNS edit, zone settings edit, cache purge and analytics read.</span></p>
+        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zones, DNS, zone settings, cache purge, analytics and certificates. For redirects, also add Zone → Single Redirect → Edit before you save the token.</span></p>
         <a class="btn" href="${esc(c.token_url)}" target="_blank" rel="noopener">${ICONS.ext} Create token on Cloudflare</a>
       </div></div>
       <div class="step"><div>
@@ -214,6 +218,7 @@ const TABS = [
   ["dns", "DNS", ICONS.dns],
   ["ssl", "SSL/TLS", ICONS.lock],
   ["caching", "Caching", ICONS.bolt],
+  ["redirects", "Redirects", ICONS.redirect],
   ["security", "Security", ICONS.shield],
 ];
 
@@ -226,7 +231,7 @@ async function renderZone(id, tab) {
   tabsEl.innerHTML = TABS.map(([k, label, icon]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${icon}${label}</button>`).join("");
   tabsEl.onclick = (e) => { const b = e.target.closest("button"); if (b) go(`#/zone/${id}/${b.dataset.tab}`); };
   view.innerHTML = '<div class="card">' + '<div class="skeleton"></div>'.repeat(4) + "</div>";
-  const fn = { overview: zoneOverview, dns: zoneDns, ssl: zoneSsl, caching: zoneCaching, security: zoneSecurity }[tab] || zoneOverview;
+  const fn = { overview: zoneOverview, dns: zoneDns, ssl: zoneSsl, caching: zoneCaching, redirects: zoneRedirects, security: zoneSecurity }[tab] || zoneOverview;
   await fn(z);
 }
 
@@ -278,7 +283,11 @@ async function zoneOverview(z) {
       <dt>Nameservers</dt><dd>${z.name_servers.map(esc).join("<br>")}</dd>
       <dt>Account</dt><dd>${esc(z.account.name)}</dd>
       ${z.activated_on ? `<dt>Active since</dt><dd>${new Date(z.activated_on).toLocaleDateString()}</dd>` : ""}
-    </dl></div>
+    </dl>
+    <ul class="list" style="border-top:1px solid var(--line)"><li class="row">
+      <span class="label"><b>Pause Cloudflare</b><span>${z.paused ? "Paused. Traffic goes straight to your server, without proxy, cache or protection." : "Send traffic straight to your server. DNS keeps working."}</span></span>
+      <span class="switch"><input type="checkbox" id="pause" ${z.paused ? "checked" : ""} aria-label="Pause Cloudflare"><span></span></span>
+    </li></ul></div>
     <div class="section-title">Recent changes from this app</div>
     <ul class="card list activity">${activity.length ? activity.map((a) => `
       <li><div class="what">${esc(a.detail)}</div><div class="when">${esc(actionLabel(a.action))} · ${timeAgo(a.at)}</div></li>`).join("")
@@ -286,13 +295,22 @@ async function zoneOverview(z) {
     <div class="actions" style="padding:16px 0">
       <a class="btn block" href="https://dash.cloudflare.com/${z.account.id}/${z.name}" target="_blank" rel="noopener">${ICONS.ext} Open in Cloudflare</a>
     </div>`;
+  $("#pause").onchange = async (e) => {
+    const paused = e.target.checked;
+    if (paused && !confirm(`Pause Cloudflare for ${z.name}? Your server's IP becomes visible.`)) { e.target.checked = false; return; }
+    e.target.disabled = true;
+    try {
+      const upd = await api(`zones/${z.id}/pause`, { method: "PATCH", body: { paused } });
+      Object.assign(z, upd); toast(paused ? "Paused" : "Cloudflare is back on"); zoneOverview(z);
+    } catch (err) { toast(err.message, true); e.target.checked = !paused; e.target.disabled = false; }
+  };
   view.querySelector(".range").onclick = (e) => {
     const b = e.target.closest("[data-d]"); if (!b) return;
     state.days = +b.dataset.d; zoneOverview(z);
   };
 }
 
-const actionLabel = (a) => ({ "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record", setting: "Setting", purge: "Cache purged" })[a] || a;
+const actionLabel = (a) => ({ "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record", setting: "Setting", purge: "Cache purged", "dns.import": "Imported records", redirect: "Redirect", zone: "Domain" })[a] || a;
 
 function timeAgo(iso) {
   const s = (Date.now() - new Date(iso)) / 1000;
@@ -319,7 +337,8 @@ async function zoneDns(z) {
     <div class="chips" id="dt">${types.map((t) => `<button class="chip" data-t="${t}" aria-pressed="${t === state.dnsFilter.type}">${t}</button>`).join("")}</div>
     <ul class="card list" id="dl"></ul>
     <div class="actions" style="padding:16px 0">
-      <a class="btn block" href="api/zones/${z.id}/export" download>${ICONS.download} Export zone file</a>
+      <button class="btn" id="import">${ICONS.upload} Import</button>
+      <a class="btn" href="api/zones/${z.id}/export" download>${ICONS.download} Export</a>
     </div>
     <button class="fab" id="add" aria-label="Add record">${ICONS.plus}</button>`;
   const draw = () => {
@@ -364,6 +383,7 @@ async function zoneDns(z) {
   };
   $("#dl").onkeydown = (e) => { if (e.key === "Enter" && e.target.classList.contains("rec")) e.target.click(); };
   $("#add").onclick = () => recordSheet(z, null, draw);
+  $("#import").onclick = () => importSheet(z);
   draw();
 }
 
@@ -438,6 +458,118 @@ function recordSheet(z, rec, redraw) {
   };
 }
 
+function importSheet(z) {
+  openSheet(`
+    <h2>Import records</h2>
+    <form class="form" id="imf">
+      <p class="hint" style="margin:0">Upload a BIND zone file, like the one Export gives you or one from your old DNS host. Records that already exist are skipped.</p>
+      <label class="field"><span>Zone file</span><input type="file" name="file" accept=".txt,.zone,.bind,.db,text/plain" required style="padding:10px;height:auto"></label>
+      <label class="inline-switch">
+        <span><b>Proxy imported records</b><small>Only A, AAAA and CNAME records can be proxied</small></span>
+        <span class="switch"><input type="checkbox" name="proxied"><span></span></span>
+      </label>
+    </form>
+    <div class="actions"><button class="btn primary" id="imgo">Import</button></div>`);
+  $("#imgo").onclick = async (e) => {
+    const f = $("#imf");
+    if (!f.reportValidity()) return;
+    const fd = new FormData();
+    fd.append("file", f.file.files[0]);
+    fd.append("proxied", f.proxied.checked ? "true" : "false");
+    e.target.disabled = true; e.target.textContent = "Importing…";
+    try {
+      const res = await fetch(`api/zones/${z.id}/import`, { method: "POST", body: fd, headers: { "X-CF-Dash": "1" } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Import failed");
+      delete state.dns[z.id];
+      closeSheet(); toast(`Added ${data.recs_added} of ${data.total_records_parsed} records`);
+      zoneDns(z);
+    } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Import"; }
+  };
+}
+
+// redirects
+
+async function zoneRedirects(z) {
+  let rules;
+  try {
+    rules = state.redirects[z.id] ??= await api(`zones/${z.id}/redirects`);
+  } catch (err) {
+    view.innerHTML = `<div class="card empty"><p>Couldn't load redirects: ${esc(err.message)}</p>
+      <p class="hint">Your token needs the <b>Zone → Single Redirect → Edit</b> permission. Add it to the token on Cloudflare, then refresh.</p></div>`;
+    return;
+  }
+  view.innerHTML = `
+    <p class="hint" style="margin:4px 4px 12px">Send visitors from one address to another. The hostname needs a proxied DNS record (orange cloud).</p>
+    <ul class="card list" id="rl">${rules.length ? rules.map((r, i) => `
+      <li><div class="rec" data-i="${i}" role="button" tabindex="0">
+        <span class="type">${r.status_code ?? "—"}</span>
+        <span class="meta">
+          <span class="name">${r.simple ? esc(r.simple.host + (r.simple.path || "")) : esc(r.description || "Custom rule")}</span>
+          <span class="content">→ ${esc(r.target ?? "")}</span>
+        </span>
+        ${r.enabled ? "" : '<span class="badge">Off</span>'}
+      </div></li>`).join("") : '<li class="empty">No redirects yet</li>'}</ul>
+    <button class="fab" id="add" aria-label="Add redirect">${ICONS.plus}</button>`;
+  $("#rl").onclick = (e) => { const row = e.target.closest("[data-i]"); if (row) redirectSheet(z, rules[+row.dataset.i]); };
+  $("#add").onclick = () => redirectSheet(z, null);
+}
+
+function redirectSheet(z, rule) {
+  if (rule && !rule.simple) {
+    openSheet(`<h2>Custom rule</h2>
+      <dl class="kv"><dt>When</dt><dd>${esc(rule.expression)}</dd><dt>Go to</dt><dd>${esc(rule.target ?? "")}</dd><dt>Status</dt><dd>${rule.status_code ?? ""}</dd></dl>
+      <p class="hint" style="padding:0 16px">This rule uses conditions this app doesn't edit. Change it on Cloudflare.</p>
+      <div class="actions"><a class="btn" href="https://dash.cloudflare.com/${z.account.id}/${z.name}/rules/redirect-rules" target="_blank" rel="noopener">${ICONS.ext} Open on Cloudflare</a></div>`);
+    return;
+  }
+  const r = rule?.simple || { host: z.name, path: "", target: "https://", status_code: 301, preserve_query: true, description: "", enabled: true };
+  openSheet(`
+    <h2>${rule ? "Edit redirect" : "Add redirect"}</h2>
+    <form class="form" id="rdf" autocomplete="off">
+      <div class="two">
+        <label class="field"><span>From host</span><input name="host" value="${esc(r.host)}" required autocapitalize="off" spellcheck="false"></label>
+        <label class="field"><span>Path</span><input name="path" value="${esc(r.path || "")}" placeholder="Any path" autocapitalize="off" spellcheck="false"></label>
+      </div>
+      <label class="field"><span>To URL</span><input name="target" type="url" value="${esc(r.target)}" required autocapitalize="off" spellcheck="false"></label>
+      <label class="field"><span>Type</span><select name="status_code">
+        ${[[301, "301 · Permanent"], [302, "302 · Temporary"], [307, "307 · Temporary, keeps method"], [308, "308 · Permanent, keeps method"]].map(([v, l]) => `<option value="${v}" ${v === r.status_code ? "selected" : ""}>${l}</option>`).join("")}
+      </select></label>
+      <label class="inline-switch"><span><b>Keep query string</b><small>?utm=… comes along to the new URL</small></span>
+        <span class="switch"><input type="checkbox" name="preserve_query" ${r.preserve_query ? "checked" : ""}><span></span></span></label>
+      <label class="inline-switch"><span><b>On</b></span>
+        <span class="switch"><input type="checkbox" name="enabled" ${r.enabled ? "checked" : ""}><span></span></span></label>
+      <label class="field"><span>Note</span><input name="description" value="${esc(rule ? r.description : "")}" placeholder="Optional" maxlength="500"></label>
+    </form>
+    <div class="actions">
+      ${rule ? '<button class="btn danger" id="del">Delete</button>' : ""}
+      <button class="btn primary" id="save">${rule ? "Save" : "Add redirect"}</button>
+    </div>`);
+  const f = $("#rdf");
+  $("#save").onclick = async (e) => {
+    if (!f.reportValidity()) return;
+    let path = f.path.value.trim();
+    if (path && !path.startsWith("/")) path = "/" + path;
+    const body = {
+      host: f.host.value.trim().toLowerCase(), target: f.target.value.trim(), status_code: +f.status_code.value,
+      preserve_query: f.preserve_query.checked, enabled: f.enabled.checked, description: f.description.value.trim(),
+      ...(path && { path }),
+    };
+    e.target.disabled = true;
+    try {
+      state.redirects[z.id] = await api(`zones/${z.id}/redirects${rule ? `/${rule.id}` : ""}`, { method: rule ? "PATCH" : "POST", body });
+      closeSheet(); toast(rule ? "Saved" : "Redirect added"); zoneRedirects(z);
+    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  };
+  if (rule) $("#del").onclick = async () => {
+    if (!confirm("Delete this redirect?")) return;
+    try {
+      state.redirects[z.id] = await api(`zones/${z.id}/redirects/${rule.id}`, { method: "DELETE" });
+      closeSheet(); toast("Deleted"); zoneRedirects(z);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
 // settings tabs
 
 async function loadSettings(z) {
@@ -506,13 +638,60 @@ async function zoneSsl(z) {
       ${toggleRow(z, s, "automatic_https_rewrites", "Automatic HTTPS rewrites", "Fix http:// links on your pages")}
       ${toggleRow(z, s, "tls_1_3", "TLS 1.3", "Faster, more secure handshakes", "on", "off")}
       ${selectRow(s, "min_tls_version", "Minimum TLS version", "Older clients below this can't connect", [["1.0", "TLS 1.0"], ["1.1", "TLS 1.1"], ["1.2", "TLS 1.2"], ["1.3", "TLS 1.3"]])}
-    </ul>`;
+    </ul>
+    <div class="section-title">Certificates</div>
+    <ul class="card list" id="certs"><li><div class="skeleton"></div></li></ul>
+    <div class="section-title">DNSSEC</div>
+    <div class="card" id="dnssec"><div class="skeleton"></div></div>`;
+  loadCerts(z);
+  loadDnssec(z);
   $("#ssl").onclick = async (e) => {
     const b = e.target.closest("[data-v]"); if (!b || b.getAttribute("aria-pressed") === "true") return;
     if (b.dataset.v === "off" && !confirm("Turn HTTPS off for this domain?")) return;
     if (await saveSetting(z, "ssl", b.dataset.v)) $("#ssl").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
   };
   bindSettings(z);
+}
+
+async function loadCerts(z) {
+  const el = $("#certs");
+  try {
+    const packs = await api(`zones/${z.id}/certificates`);
+    if (!el.isConnected) return;
+    el.innerHTML = packs.length ? packs.map((p) => {
+      const exp = p.certificates.map((c) => c.expires_on).filter(Boolean).sort()[0];
+      const days = exp ? Math.round((new Date(exp) - Date.now()) / 864e5) : null;
+      const badge = p.status !== "active" ? `<span class="badge warn">${esc(p.status.replaceAll("_", " "))}</span>`
+        : days !== null && days < 14 ? `<span class="badge warn">${days} days left</span>` : '<span class="badge good">Active</span>';
+      return `<li class="row"><span class="label"><b>${esc(p.hosts.join(", "))}</b>
+        <span>${esc(p.type === "universal" ? "Universal" : p.type)}${p.certificate_authority ? ` · ${esc(p.certificate_authority.replace("_", " "))}` : ""}${exp ? ` · renews by ${new Date(exp).toLocaleDateString()}` : ""}</span></span>${badge}</li>`;
+    }).join("") : '<li class="empty" style="padding:20px">No certificates on this domain</li>';
+  } catch (err) {
+    if (el.isConnected) el.innerHTML = `<li class="row"><span class="label"><span>Couldn't load: ${esc(err.message)}. The token needs SSL and Certificates read access.</span></span></li>`;
+  }
+}
+
+async function loadDnssec(z) {
+  const el = $("#dnssec");
+  const draw = (d) => {
+    const on = d.status === "active", pending = d.status === "pending";
+    el.innerHTML = `
+      <div class="row"><span class="label"><b>DNSSEC</b><span>${on ? "On. Lookups for this domain are signed." : pending ? "Waiting for the DS record at your registrar." : "Signs DNS answers so they can't be faked."}</span></span>
+        <span class="switch"><input type="checkbox" id="dsec" ${on || pending ? "checked" : ""} aria-label="DNSSEC"><span></span></span></div>
+      ${d.ds && (on || pending) ? `<div style="padding:0 16px 14px"><p class="hint" style="margin:0 0 8px">${pending ? "Add this DS record at your registrar to finish:" : "DS record at your registrar:"}</p>
+        <div class="field"><textarea readonly rows="3">${esc(d.ds)}</textarea></div>
+        <button class="btn" id="dscopy" style="margin-top:8px">${ICONS.copy} Copy DS record</button></div>` : ""}`;
+    $("#dsec").onchange = async (e) => {
+      const want = e.target.checked;
+      if (!want && !confirm("Turn DNSSEC off? Remove the DS record at your registrar first, or the domain can stop resolving.")) { e.target.checked = true; return; }
+      e.target.disabled = true;
+      try { draw(await api(`zones/${z.id}/dnssec`, { method: "PATCH", body: { enabled: want } })); toast("Saved"); }
+      catch (err) { toast(err.message, true); e.target.checked = !want; e.target.disabled = false; }
+    };
+    $("#dscopy")?.addEventListener("click", () => navigator.clipboard.writeText(d.ds).then(() => toast("Copied")));
+  };
+  try { const d = await api(`zones/${z.id}/dnssec`); if (el.isConnected) draw(d); }
+  catch (err) { if (el.isConnected) el.innerHTML = `<div class="row"><span class="label"><span>Couldn't load DNSSEC: ${esc(err.message)}</span></span></div>`; }
 }
 
 async function zoneCaching(z) {

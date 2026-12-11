@@ -1,5 +1,5 @@
 // Caches the app shell so it opens offline; API calls always go to the network.
-const CACHE = "cf-dash-v3";
+const CACHE = "cf-dash-v4";
 const SHELL = ["./", "static/style.css", "static/app.js", "static/icon.svg", "static/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {

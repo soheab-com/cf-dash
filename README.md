@@ -1,6 +1,13 @@
 # Domains
 
-A phone-first manager for Cloudflare domains: DNS records, SSL/TLS, caching, security level and analytics. Installable as a PWA.
+A phone-first manager for Cloudflare domains. Installable as a PWA.
+
+- DNS records: add, edit, delete, proxy toggle, import and export a BIND zone file
+- SSL/TLS: encryption mode, HTTPS options, certificates with expiry, DNSSEC with the DS record to copy
+- Caching: purge everything or by URL, development mode, cache and speed settings
+- Redirects: simple host or path redirects (Cloudflare single redirects); other rules are shown read-only
+- Security: Under Attack mode and security level
+- Overview: traffic analytics, nameservers, pausing Cloudflare, and the changes made through this app
 
 Live at https://soheab.com/private/cf/, owner only (Caddy `forward_auth` to soheab.com's `/private/nav`).
 
@@ -15,7 +22,11 @@ Live at https://soheab.com/private/cf/, owner only (Caddy `forward_auth` to sohe
 
 Either:
 
-1. **API token.** The connect screen links to Cloudflare's token page with these permissions filled in: zone read, DNS edit, zone settings edit, cache purge, analytics read. Paste the token and it's checked before it's saved.
+1. **API token.** The connect screen links to Cloudflare's token page with these permissions filled in: zone read, DNS edit, zone settings edit, cache purge, analytics read. Redirects also need Zone → Single Redirect → Edit, which the link can't pre-fill, so add it by hand. Paste the token and it's checked before it's saved.
 2. **Sign in with Cloudflare (OAuth).** Create a client under Manage Account → OAuth clients, as a server-side app (authorization code, `client_secret_post`) with redirect URL `https://soheab.com/private/cf/oauth/callback`. Put `client_id`, `client_secret` and `scopes` in the `[oauth]` table of the config. Scope ids come from `GET /client/v4/oauth/scopes`. Then restart: `systemctl --user restart cf-dash`.
 
 Writes need the `X-CF-Dash: 1` header, so other sites can't post forms to the API.
+
+## Tests
+
+`uv run pytest` runs against a fake Cloudflare and the `cf_dash_test` database (`createdb cf_dash_test` once).

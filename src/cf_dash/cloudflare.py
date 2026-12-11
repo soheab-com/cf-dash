@@ -9,6 +9,7 @@ import httpx
 import msgspec
 
 API = "https://api.cloudflare.com/client/v4"
+REDIRECT_PHASE = "http_request_dynamic_redirect"
 OAUTH_AUTHORIZE = "https://dash.cloudflare.com/oauth2/auth"
 OAUTH_TOKEN = "https://dash.cloudflare.com/oauth2/token"
 OAUTH_REVOKE = "https://dash.cloudflare.com/oauth2/revoke"
@@ -91,6 +92,68 @@ class ZoneSetting(msgspec.Struct, kw_only=True):
     value: Any
     editable: bool = True
     time_remaining: int | None = None
+
+
+class CertInfo(msgspec.Struct, kw_only=True):
+    id: str = ""
+    issuer: str = ""
+    expires_on: str | None = None
+    status: str = ""
+
+
+class CertificatePack(msgspec.Struct, kw_only=True):
+    id: str
+    type: str
+    status: str
+    hosts: list[str] = []
+    certificate_authority: str | None = None
+    validity_days: int | None = None
+    certificates: list[CertInfo] = []
+
+
+class Dnssec(msgspec.Struct, kw_only=True):
+    status: str
+    ds: str | None = None
+    digest: str | None = None
+    digest_type: str | None = None
+    algorithm: str | None = None
+    key_tag: int | None = None
+    public_key: str | None = None
+    flags: int | None = None
+
+
+class ImportResult(msgspec.Struct):
+    recs_added: int = 0
+    total_records_parsed: int = 0
+
+
+class TargetUrl(msgspec.Struct, omit_defaults=True):
+    value: str | None = None
+    expression: str | None = None
+
+
+class FromValue(msgspec.Struct, omit_defaults=True):
+    target_url: TargetUrl
+    status_code: int = 301
+    preserve_query_string: bool = False
+
+
+class RedirectParams(msgspec.Struct, omit_defaults=True):
+    from_value: FromValue | None = None
+
+
+class Rule(msgspec.Struct, kw_only=True, omit_defaults=True):
+    id: str | None = None
+    expression: str
+    action: str
+    description: str = ""
+    enabled: bool = True
+    action_parameters: RedirectParams | None = None
+
+
+class Ruleset(msgspec.Struct, kw_only=True):
+    id: str
+    rules: list[Rule] = []
 
 
 class TokenStatus(msgspec.Struct):
@@ -247,6 +310,48 @@ class Cloudflare:
         if body.data is None or not body.data.viewer.zones:
             return []
         return body.data.viewer.zones[0].httpRequests1dGroups
+
+    async def set_paused(self, zone_id: str, paused: bool) -> Zone:
+        return await self.call("PATCH", f"/zones/{zone_id}", Zone, json={"paused": paused})
+
+    # ssl
+    async def certificate_packs(self, zone_id: str) -> list[CertificatePack]:
+        return await self.call("GET", f"/zones/{zone_id}/ssl/certificate_packs", list[CertificatePack], params={"status": "all"})
+
+    async def dnssec(self, zone_id: str) -> Dnssec:
+        return await self.call("GET", f"/zones/{zone_id}/dnssec", Dnssec)
+
+    async def set_dnssec(self, zone_id: str, on: bool) -> Dnssec:
+        return await self.call("PATCH", f"/zones/{zone_id}/dnssec", Dnssec, json={"status": "active" if on else "disabled"})
+
+    async def import_dns(self, zone_id: str, filename: str, data: bytes, proxied: bool) -> ImportResult:
+        resp = await self.http.post(
+            f"{API}/zones/{zone_id}/dns_records/import",
+            headers=self.headers,
+            files={"file": (filename, data, "text/plain")},
+            data={"proxied": "true" if proxied else "false"},
+        )
+        if resp.is_error:
+            try:
+                errors = msgspec.json.decode(resp.content, type=ErrorEnvelope).errors
+                message = "; ".join(e.message for e in errors) or resp.reason_phrase
+            except msgspec.DecodeError:
+                message = resp.reason_phrase
+            raise CloudflareError(resp.status_code, message)
+        return msgspec.json.decode(resp.content, type=Envelope[ImportResult]).result
+
+    # redirect rules (single redirects live in the zone's dynamic redirect entry point ruleset)
+    async def redirect_rules(self, zone_id: str) -> list[Rule]:
+        try:
+            return (await self.call("GET", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset)).rules
+        except CloudflareError as exc:
+            if exc.status == 404:
+                return []
+            raise
+
+    async def put_redirect_rules(self, zone_id: str, rules: list[Rule]) -> list[Rule]:
+        body = {"rules": [msgspec.to_builtins(r) for r in rules]}
+        return (await self.call("PUT", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset, json=body)).rules
 
     # tokens
     async def verify_token(self) -> TokenStatus:
