@@ -299,4 +299,8 @@ After changing anything in `static/`, bump `CACHE` in `static/sw.js` so browsers
 - [Roboto Flex](https://fonts.google.com/specimen/Roboto+Flex) is served locally under the SIL Open Font License.
 - Wallpapers from Unsplash: [Lake](https://images.unsplash.com/photo-1470770841072-f978cf4d019e), [Summit](https://images.unsplash.com/photo-1464822759023-fed622ff2c3b) and [Mist](https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05).
 
+## License
+
+cf-dash is licensed under the [Mozilla Public License 2.0](LICENSE). You can use it, change it and build on it, including commercially. If you share changed versions of its files, those files stay under MPL-2.0 and their source must be available.
+
 cf-dash is not affiliated with Cloudflare.

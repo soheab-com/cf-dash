@@ -7,6 +7,8 @@ name = "cf-dash"
 version = "0.1.0"
 description = "A small, phone-friendly Cloudflare domain manager"
 requires-python = ">=3.13"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "litestar[standard]>=2.12",
     "msgspec>=0.18",
