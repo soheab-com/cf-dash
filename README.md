@@ -2,6 +2,12 @@
 
 A phone-first manager for Cloudflare domains. Installable as a PWA.
 
+Use the palette button to open Settings. Design switches between Material 3 (default), Liquid Glass and Classic. All follow the system light or dark setting. Background remembers an image and blur amount for each design. Custom images are resized to a maximum of 1800 pixels and stored as one shared JPEG in browser local storage. Connection manages the Cloudflare credentials.
+
+Liquid Glass uses the [Liquid Glass Navbar 1.1.0 source](https://github.com/soheab-com/liquid-glass-navbar/tree/8151d736f801d3b3ea2880a54657630884ff76ef) under MPL-2.0. The browser loads the JavaScript when this design is used in a zone. The files under `static/vendor/navbar` are the minified ES module and CSS from that revision's build, with its license. Roboto Flex is served locally under the SIL Open Font License.
+
+Landscape wallpapers from Unsplash include [Lake](https://images.unsplash.com/photo-1470770841072-f978cf4d019e), [Summit](https://images.unsplash.com/photo-1464822759023-fed622ff2c3b) and [Mist](https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05).
+
 - DNS records: filter by proxy status, copy values, duplicate, add, edit, delete, proxy toggle, import and export a BIND zone file
 - SSL/TLS: encryption mode, HTTPS options, certificates with expiry, DNSSEC with the DS record to copy
 - Caching: purge everything or by URL, development mode, cache and speed settings

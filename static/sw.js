@@ -1,6 +1,10 @@
 // Caches the app shell so it opens offline; API calls always go to the network.
-const CACHE = "cf-dash-v12";
-const SHELL = ["./", "static/style.css", "static/app.js", "static/icon.svg", "static/manifest.webmanifest"];
+const CACHE = "cf-dash-v22";
+const SHELL = ["./", ...[
+  "style.css", "material.css", "glass.css", "settings.css", "appearance.js", "app.js",
+  "vendor/navbar/navbar.css", "roboto-flex.woff2",
+  "icon.svg", "manifest.webmanifest",
+].map(file => "static/" + file)];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -8,7 +12,7 @@ self.addEventListener("install", (e) => {
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("cf-dash-v") && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

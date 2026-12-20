@@ -81,7 +81,11 @@ $("#refresh").onclick = async () => {
   await render().catch(() => {});
   btn.classList.remove("spin");
 };
-addEventListener("scroll", () => $(".top").classList.toggle("scrolled", scrollY > 4), { passive: true });
+function updateHeader() {
+  $(".top").classList.toggle("scrolled", document.documentElement.dataset.theme !== "glass" && scrollY > 4);
+}
+addEventListener("scroll", updateHeader, { passive: true });
+document.addEventListener("designchange", updateHeader);
 
 async function render() {
   closeSheet();
@@ -101,7 +105,7 @@ async function render() {
 
 function renderConnect() {
   setHeader("Domains");
-  tabsEl.hidden = true;
+  hideTabs();
   $("#refresh").hidden = true;
   const c = state.connection || {};
   const err = new URLSearchParams(location.search).get("error");
@@ -156,7 +160,7 @@ async function loadZones() {
 
 async function renderZones() {
   setHeader("Domains", state.connection.label);
-  tabsEl.hidden = true;
+  hideTabs();
   $("#refresh").hidden = false;
   if (!state.zones) view.innerHTML = '<div class="card">' + '<div class="skeleton"></div>'.repeat(3) + "</div>";
   const zones = await loadZones();
@@ -181,7 +185,7 @@ async function renderZones() {
   };
   $("#zq").oninput = draw;
   $("#zl").onclick = (e) => { const b = e.target.closest(".zone"); if (b) go(`#/zone/${b.dataset.id}/overview`); };
-  $("#settings-btn").onclick = connectionSheet;
+  $("#settings-btn").onclick = () => openSettings("connection");
   draw();
 }
 
@@ -191,27 +195,35 @@ function statusBadge(z) {
   return `<span class="badge warn">${esc(z.status[0].toUpperCase() + z.status.slice(1))}</span>`;
 }
 
-function connectionSheet() {
+function openSettings(section = "design") {
+  const dialog = $("#looks");
   const c = state.connection;
-  openSheet(`
-    <h2>Connection</h2>
+  $("#connection-info").innerHTML = c?.connected ? `
     <dl class="kv">
       <dt>Method</dt><dd>${c.kind === "oauth" ? "Cloudflare sign-in" : "API token"}</dd>
       <dt>Details</dt><dd>${esc(c.label)}</dd>
       <dt>Since</dt><dd>${new Date(c.connected_at).toLocaleString()}</dd>
-    </dl>
-    <div class="actions">
-      <button class="btn" id="replace-token">Replace token</button>
-      <button class="btn danger" id="disc">Disconnect</button>
-    </div>`);
-  $("#replace-token").onclick = () => go("#/token");
-  $("#disc").onclick = async () => {
+    </dl>` : '<p>Cloudflare is disconnected.</p>';
+  $("#replace-token").textContent = c?.connected ? "Replace token" : "Connect";
+  $("#disc").hidden = !c?.connected;
+  $("#replace-token").onclick = () => { dialog.close(); go("#/token"); };
+  $("#disc").onclick = async e => {
     if (!confirm("Disconnect? The stored credentials are deleted from the server.")) return;
-    await api("connection", { method: "DELETE" });
-    Object.assign(state, { connection: undefined, zones: null, dns: {}, settings: {}, zone: {} });
-    render();
+    e.target.disabled = true;
+    try {
+      await api("connection", { method: "DELETE" });
+      Object.assign(state, { connection: undefined, zones: null, dns: {}, settings: {}, zone: {}, redirects: {} });
+      dialog.close();
+      go("#/");
+    } catch (error) {
+      $("#connection-info").textContent = error.message;
+    } finally { e.target.disabled = false; }
   };
+  dialog.querySelector(`[aria-controls="${section}"]`).click();
+  dialog.showModal();
+  dialog.querySelector('[aria-selected="true"]').focus();
 }
+$("#appearance").onclick = () => openSettings();
 
 // ---------- zone ----------
 
@@ -224,14 +236,72 @@ const TABS = [
   ["security", "Security", ICONS.shield],
 ];
 
+let navbar;
+let mountGlass;
+let activeZone;
+const glassTint = () => 100 - Number($("#glass-tint").value);
+
+function hideTabs() {
+  navbar?.destroy();
+  navbar = null;
+  activeZone = null;
+  tabsEl.hidden = true;
+}
+
+function showTabs(id, tab) {
+  const glass = document.documentElement.dataset.theme === "glass";
+  if (glass && !mountGlass) {
+    // The standard buttons also work offline if the optional effect isn't cached yet.
+    import("./vendor/navbar/index.js").then(module => {
+      mountGlass = module.mountLiquidGlassNavbar;
+      if (activeZone === id && !navbar && document.documentElement.dataset.theme === "glass") {
+        showTabs(id, tabsEl.querySelector("[aria-current]")?.dataset.tab || "overview");
+      }
+    }).catch(error => console.warn("Glass navigation unavailable", error));
+  }
+  if (navbar && glass && id === activeZone) {
+    const target = tabsEl.querySelector(`[data-tab="${tab}"]`);
+    if (target && !target.matches("[aria-current]")) navbar.select(target);
+    return;
+  }
+  hideTabs();
+  activeZone = id;
+  tabsEl.hidden = false;
+  tabsEl.className = glass && mountGlass ? "glass-nav" : "tabs";
+  tabsEl.innerHTML = TABS.map(([k, label, icon]) =>
+    `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${icon.replace("<svg ", "<svg data-navbar-icon ")}<span data-navbar-label>${label}</span></button>`
+  ).join("");
+  const navigate = button => go(`#/zone/${id}/${button.dataset.tab}`);
+  tabsEl.onclick = null;
+  if (glass && mountGlass) {
+    navbar = mountGlass(tabsEl, {
+      position: "bottom", equalWidth: true, equalWidthOverflow: "truncate",
+      contrast: { glow: false, halo: false },
+      animations: { tap: true }, transparency: glassTint(),
+      colors: { selected: "var(--blue)", unselected: "var(--text)" },
+      onSelect: navigate,
+    });
+  } else {
+    tabsEl.onclick = e => {
+      const button = e.target.closest("button");
+      if (button) navigate(button);
+    };
+  }
+}
+
+document.addEventListener("designchange", () => {
+  if (activeZone) showTabs(activeZone, tabsEl.querySelector("[aria-current]")?.dataset.tab || "overview");
+  navbar?.refreshRefraction();
+});
+$("#wall-blur").addEventListener("change", () => navbar?.refreshRefraction());
+$("#glass-tint").addEventListener("input", () => navbar?.setTransparency(glassTint()));
+
 async function renderZone(id, tab) {
   if (!state.zone[id]) state.zone[id] = await api(`zones/${id}`);
   const z = state.zone[id];
   setHeader(z.name, `${z.plan.name}`, true);
   $("#refresh").hidden = false;
-  tabsEl.hidden = false;
-  tabsEl.innerHTML = TABS.map(([k, label, icon]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${icon}${label}</button>`).join("");
-  tabsEl.onclick = (e) => { const b = e.target.closest("button"); if (b) go(`#/zone/${id}/${b.dataset.tab}`); };
+  showTabs(id, tab);
   view.innerHTML = '<div class="card">' + '<div class="skeleton"></div>'.repeat(4) + "</div>";
   const fn = { overview: zoneOverview, dns: zoneDns, ssl: zoneSsl, caching: zoneCaching, redirects: zoneRedirects, security: zoneSecurity }[tab] || zoneOverview;
   await fn(z);
