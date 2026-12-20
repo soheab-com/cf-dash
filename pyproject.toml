@@ -16,10 +16,12 @@ dependencies = [
     "asyncpg>=0.29.0",
     "cryptography>=42.0.0",
     "mikeshardmind-async-utils>=2026.9.20",
+    "mcp>=2.4.0",
 ]
 
 [project.scripts]
 cf-dash = "cf_dash.app:main"
+cf-dash-mcp = "cf_dash.mcp_server:main"
 
 [dependency-groups]
 dev = [

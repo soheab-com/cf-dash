@@ -19,6 +19,11 @@ class OAuthSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         return bool(self.client_id and self.scopes)
 
 
+class McpSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    # Deleting records and purging a whole zone's cache stay off until this is true.
+    allow_destructive: bool = False
+
+
 class Settings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     dsn: str
     secret_key: str
@@ -26,6 +31,7 @@ class Settings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     host: str = "127.0.0.1"
     port: int = 8806
     oauth: OAuthSettings = OAuthSettings()
+    mcp: McpSettings = McpSettings()
 
 
 @cache

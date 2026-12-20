@@ -34,6 +34,46 @@ Either:
 
 Writes need the `X-CF-Dash: 1` header, so other sites can't post forms to the API.
 
+## MCP server
+
+`cf-dash-mcp` is an MCP server over stdio, so AI assistants on this machine can manage DNS and cache. It reads the same `config.toml`, database and stored connections as the web app, so connect Cloudflare in the web app first. Every write it makes is logged in `change` with source `mcp` and shows up in the app's activity.
+
+Tools:
+
+- `list_zones`: every zone across the connections
+- `list_records`: a zone's DNS records, optionally filtered by type or name
+- `add_record`, `edit_record`: add or change a record (names can be `www`, `@` or the full name)
+- `set_proxy`: turn the orange cloud on or off
+- `purge_cache`: purge up to 30 URLs, hostnames, prefixes or cache tags
+- `delete_record` and `purge_cache` with `everything: true`: only when destructive tools are allowed
+
+Destructive tools are off by default. To allow them, add this to `config.toml`:
+
+```toml
+[mcp]
+allow_destructive = true
+```
+
+Zones can be given by name (`example.com`) or id. The server keeps its own short caches, so the web app may show a change made through MCP up to a minute late. Refresh to see it at once.
+
+Setup for Claude Code (from any directory):
+
+```sh
+claude mcp add cf-dash -- /path/to/cf-dash/.venv/bin/cf-dash-mcp
+```
+
+Other clients that take a JSON config:
+
+```json
+{
+  "mcpServers": {
+    "cf-dash": { "command": "/path/to/cf-dash/.venv/bin/cf-dash-mcp" }
+  }
+}
+```
+
+Run `uv sync` in the project first so the `cf-dash-mcp` script exists. Set `CF_DASH_CONFIG` in the server's environment to use a config file other than `~/.config/cf-dash/config.toml`.
+
 ## Tests
 
 `uv run pytest` runs against a fake Cloudflare and the `cf_dash_test` database (`createdb cf_dash_test` once).

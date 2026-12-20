@@ -24,14 +24,13 @@ from ..cloudflare import (
     Dnssec,
     FirewallRule,
     ImportResult,
-    PurgeBody,
     Rule,
     Zone,
     ZoneSetting,
 )
 from ..core import Workspace, ZoneEntry, ZoneList, needs
 from ..models import RecentPurge
-from ..purge import LABELS, PER_REQUEST, RECENT_KEEP, PurgeKind, PurgeOption, invalid, options
+from ..purge import LABELS, PER_REQUEST, RECENT_KEEP, PurgeKind, PurgeOption, options, prepare
 from ..redirects import RedirectOut, SimpleRedirect, describe, to_rule
 from .deps import HEX32, Ok, RecordId, RuleId, ZoneId, provide_cf
 
@@ -334,24 +333,14 @@ class ZoneController(Controller):
         if len(given) != 1:
             raise HTTPException(status_code=400, detail="Purge one kind of thing at a time")
         kind, raw = given[0]
-        values = list(dict.fromkeys(v.strip() for v in raw if v.strip()))
-        bad = [v for v in values if invalid(kind, v)]
-        if bad:
-            raise HTTPException(status_code=400, detail=f"Not valid {LABELS[kind].lower()}: {', '.join(bad[:3])}")
+        try:
+            values, body = prepare(kind, raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         z = await cf.zone(zone_id)
         allowed = {o.kind: o for o in options(z.plan.legacy_id, z.plan.name)}
         if not allowed[kind].allowed:
             raise HTTPException(status_code=400, detail=allowed[kind].reason)
-        body: PurgeBody
-        match kind:
-            case "files":
-                body = {"files": values}
-            case "hosts":
-                body = {"hosts": values}
-            case "prefixes":
-                body = {"prefixes": values}
-            case "tags":
-                body = {"tags": values}
         await cf.purge(zone_id, body)
         await self._remember(workspace, zone_id, kind, values)
         await workspace.log(z.name, "purge", f"{LABELS[kind]}: {', '.join(values)}")

@@ -7,6 +7,8 @@ from typing import Literal
 
 import msgspec
 
+from .cloudflare import PurgeBody
+
 PurgeKind = Literal["files", "hosts", "prefixes", "tags"]
 KINDS: tuple[PurgeKind, ...] = ("files", "hosts", "prefixes", "tags")
 LABELS: dict[PurgeKind, str] = {"files": "URLs", "hosts": "Hostnames", "prefixes": "Prefixes", "tags": "Cache tags"}
@@ -63,3 +65,26 @@ def invalid(kind: PurgeKind, value: str) -> bool:
             return value.startswith(("http://", "https://")) or not _PREFIX.match(value)
         case "tags":
             return not _TAG.match(value)
+
+
+def prepare(kind: PurgeKind, raw: list[str]) -> tuple[list[str], PurgeBody]:
+    """Clean and check the values for one kind of purge. Raises ValueError with a readable message."""
+    values = list(dict.fromkeys(v.strip() for v in raw if v.strip()))
+    if not values:
+        raise ValueError(f"Give at least one of: {LABELS[kind].lower()}")
+    if len(values) > PER_REQUEST:
+        raise ValueError(f"Cloudflare takes up to {PER_REQUEST} {LABELS[kind].lower()} per purge")
+    bad = [v for v in values if invalid(kind, v)]
+    if bad:
+        raise ValueError(f"Not valid {LABELS[kind].lower()}: {', '.join(bad[:3])}")
+    body: PurgeBody
+    match kind:
+        case "files":
+            body = {"files": values}
+        case "hosts":
+            body = {"hosts": values}
+        case "prefixes":
+            body = {"prefixes": values}
+        case "tags":
+            body = {"tags": values}
+    return values, body
