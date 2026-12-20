@@ -157,6 +157,7 @@ async function render(refresh = false) {
     if (signal.aborted) return;
     const replace = route.match(/^#\/token\/(\d+)$/);
     if (!state.connection.connected || route === "#/token" || replace) renderConnect(replace ? +replace[1] : null);
+    else if (route.startsWith("#/tools")) await renderTools(route.split("/")[2]);
     else if (page === "zone" && zoneId) await renderZone(zoneId, section, keep);
     else await renderZones(refresh);
     if (signal.aborted) return;
@@ -296,7 +297,8 @@ async function renderZones(refresh = false) {
       <ul class="card list hits" id="sr-list"></ul>
     </section>
     <div class="actions" style="padding:16px 0">
-      <button class="btn block" id="settings-btn">${ICONS.gear} Connections</button>
+      <a class="btn" href="#/tools">${ICONS.dns} Bulk tools</a>
+      <button class="btn" id="settings-btn">${ICONS.gear} Connections</button>
     </div>`;
   const draw = () => {
     const q = $("#zq").value.trim().toLowerCase();
@@ -774,39 +776,72 @@ async function zoneDns(z) {
   if (state.dnsFilter.zone !== z.id) state.dnsFilter = { zone: z.id, q: "", type: "All", proxy: "all" };
   const types = ["All", ...new Set(records.map((r) => r.type).sort())];
   if (!types.includes(state.dnsFilter.type)) state.dnsFilter.type = "All";
+  const picked = new Set();
+  let selecting = false, visible = [];
   view.innerHTML = `
-    <label class="search">${ICONS.search}<input id="dq" type="search" placeholder="Search ${records.length} records" value="${esc(state.dnsFilter.q)}" autocomplete="off"></label>
-    <div class="chips" id="dt">${types.map((t) => `<button class="chip" data-t="${t}" aria-pressed="${t === state.dnsFilter.type}">${t}</button>`).join("")}</div>
+    <label class="search">${ICONS.search}<span class="visually-hidden">Search records</span><input id="dq" type="search" placeholder="Search ${records.length} records" value="${esc(state.dnsFilter.q)}" autocomplete="off"></label>
+    <div class="chips" id="dt" role="group" aria-label="Record type">${types.map((t) => `<button class="chip" data-t="${t}" aria-pressed="${t === state.dnsFilter.type}">${t}</button>`).join("")}</div>
     <div class="dns-tools">
-      <span id="result-count" aria-live="polite"></span>
-      <select id="proxy-filter" aria-label="Proxy status">
-        <option value="all">All records</option><option value="on">Proxied</option><option value="off">DNS only</option>
-      </select>
+      <span id="result-count" role="status"></span>
+      <span class="dns-tool-buttons">
+        <select id="proxy-filter" aria-label="Proxy status">
+          <option value="all">All records</option><option value="on">Proxied</option><option value="off">DNS only</option>
+        </select>
+        <button class="chip" id="select-mode" aria-pressed="false">Select</button>
+      </span>
     </div>
-    <ul class="card list" id="dl"></ul>
+    <ul class="card list" id="dl" aria-label="DNS records"></ul>
     <div class="actions" style="padding:16px 0">
       <button class="btn" id="import">${ICONS.upload} Import</button>
       <a class="btn" href="api/zones/${z.id}/export" download>${ICONS.download} Export</a>
     </div>
+    <div class="bulkbar" id="bulkbar" role="region" aria-label="Selected records" hidden>
+      <div class="bulk-head"><b id="picked-count" role="status">0 selected</b>
+        <button class="chip" id="pick-all">Select all shown</button></div>
+      <div class="bulk-actions">
+        <button class="btn" data-bulk="proxy-on">Proxy on</button>
+        <button class="btn" data-bulk="proxy-off">DNS only</button>
+        <button class="btn" data-bulk="ttl">TTL…</button>
+        <button class="btn danger" data-bulk="delete">Delete</button>
+      </div>
+    </div>
     <button class="fab" id="add" aria-label="Add record">${ICONS.plus}</button>`;
+  const syncBar = () => {
+    $("#bulkbar").hidden = !selecting;
+    $("#add").hidden = selecting;
+    $("#select-mode").setAttribute("aria-pressed", selecting);
+    $("#select-mode").textContent = selecting ? "Done" : "Select";
+    $("#picked-count").textContent = `${picked.size} selected`;
+    for (const b of $("#bulkbar").querySelectorAll("[data-bulk]")) b.disabled = !picked.size;
+    const all = visible.length && visible.every(r => picked.has(r.id));
+    $("#pick-all").textContent = all ? "Clear selection" : "Select all shown";
+    view.classList.toggle("selecting", selecting);
+  };
   const draw = () => {
     const q = state.dnsFilter.q.trim().toLowerCase();
     const proxy = state.dnsFilter.proxy;
-    const list = records
+    visible = records
       .filter((r) => proxy === "all" || Boolean(r.proxied) === (proxy === "on"))
       .filter((r) => state.dnsFilter.type === "All" || r.type === state.dnsFilter.type)
       .filter((r) => !q || r.name.toLowerCase().includes(q) || r.content.toLowerCase().includes(q) || (r.comment || "").toLowerCase().includes(q))
       .sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
-    $("#result-count").textContent = `${list.length} of ${records.length} records`;
-    $("#dl").innerHTML = list.length ? list.map((r) => `
-      <li><div class="rec" data-id="${r.id}" role="button" tabindex="0">
-        <span class="type">${esc(r.type)}</span>
-        <span class="meta">
-          <span class="name">${esc(shortName(r.name, z.name))}</span>
-          <span class="content">${r.priority != null && r.type === "MX" ? `${r.priority} ` : ""}${esc(r.content)}</span>
-        </span>
-        <button class="cloud ${r.proxied ? "on" : ""}" data-proxy="${r.id}" ${r.proxiable ? "" : "disabled"} aria-label="${r.proxied ? "Proxied" : "DNS only"}" title="${r.proxied ? "Proxied through Cloudflare" : "DNS only"}">${ICONS.cloud}</button>
-      </div></li>`).join("") : `<li class="empty">${records.length ? "No records match" : "No DNS records yet"}</li>`;
+    $("#result-count").textContent = `${visible.length} of ${records.length} records`;
+    $("#dl").innerHTML = visible.length ? visible.map((r) => {
+      const name = shortName(r.name, z.name);
+      return `<li class="rec-item">
+        ${selecting ? `<label class="pick"><input type="checkbox" data-pick="${r.id}" ${picked.has(r.id) ? "checked" : ""}><span class="visually-hidden">Select ${esc(r.type)} ${esc(name)}</span></label>` : ""}
+        <button class="rec" data-id="${r.id}" ${selecting ? 'tabindex="-1" aria-hidden="true"' : ""}>
+          <span class="type">${esc(r.type)}</span>
+          <span class="meta">
+            <span class="name">${esc(name)}</span>
+            <span class="content">${r.priority != null && r.type === "MX" ? `${r.priority} ` : ""}${esc(r.content)}</span>
+          </span>
+          <span class="visually-hidden">, ${r.proxied ? "proxied" : "DNS only"}. Edit</span>
+        </button>
+        <button class="cloud ${r.proxied ? "on" : ""}" data-proxy="${r.id}" ${r.proxiable && !selecting ? "" : "disabled"} role="switch" aria-checked="${Boolean(r.proxied)}" aria-label="Proxy ${esc(r.type)} ${esc(name)} through Cloudflare" title="${r.proxied ? "Proxied through Cloudflare" : "DNS only"}">${ICONS.cloud}</button>
+      </li>`;
+    }).join("") : `<li class="empty">${records.length ? "No records match" : "No DNS records yet"}</li>`;
+    syncBar();
   };
   $("#proxy-filter").value = state.dnsFilter.proxy;
   $("#proxy-filter").onchange = e => { state.dnsFilter.proxy = e.target.value; draw(); };
@@ -817,10 +852,26 @@ async function zoneDns(z) {
     $("#dt").querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", c === b));
     draw();
   };
+  $("#select-mode").onclick = () => {
+    selecting = !selecting;
+    if (!selecting) picked.clear();
+    draw();
+    (selecting ? $("#dl input") : $("#select-mode"))?.focus();
+  };
+  $("#pick-all").onclick = () => {
+    const all = visible.every(r => picked.has(r.id));
+    for (const r of visible) all ? picked.delete(r.id) : picked.add(r.id);
+    draw();
+  };
+  $("#dl").onchange = e => {
+    const box = e.target.closest("[data-pick]");
+    if (!box) return;
+    box.checked ? picked.add(box.dataset.pick) : picked.delete(box.dataset.pick);
+    syncBar();
+  };
   $("#dl").onclick = async (e) => {
     const proxy = e.target.closest("[data-proxy]");
     if (proxy) {
-      e.stopPropagation();
       const r = records.find((x) => x.id === proxy.dataset.proxy);
       setBusy(proxy, true);
       try {
@@ -828,13 +879,41 @@ async function zoneDns(z) {
         Object.assign(r, upd);
         toast(upd.proxied ? "Proxied through Cloudflare" : "DNS only");
       } catch (err) { toast(err.message, true); }
-      if (proxy.isConnected) draw();
+      if (proxy.isConnected) { draw(); $(`[data-proxy="${r.id}"]`)?.focus(); }
       return;
     }
     const row = e.target.closest(".rec");
-    if (row) recordSheet(z, records.find((x) => x.id === row.dataset.id), draw);
+    if (!row) return;
+    if (selecting) {
+      const box = row.parentElement.querySelector("[data-pick]");
+      box.checked = !box.checked;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    } else recordSheet(z, records.find((x) => x.id === row.dataset.id), draw);
   };
-  $("#dl").onkeydown = (e) => { if (e.key === "Enter" && e.target.classList.contains("rec")) e.target.click(); };
+  $("#bulkbar").onclick = async e => {
+    const button = e.target.closest("[data-bulk]");
+    if (!button || !picked.size) return;
+    const ids = [...picked];
+    const n = `${ids.length} record${ids.length === 1 ? "" : "s"}`;
+    const act = button.dataset.bulk;
+    let body;
+    if (act === "delete") {
+      if (!confirm(`Delete ${n} from ${z.name}? This can't be undone.`)) return;
+      body = { ids, action: "delete" };
+    } else if (act === "ttl") {
+      return ttlSheet(n, async ttl => runZoneBulk(z, { ids, action: "ttl", ttl }, `TTL for ${n}`, done));
+    } else {
+      const on = act === "proxy-on";
+      if (!confirm(`${on ? "Proxy" : "Stop proxying"} ${n}? ${on ? "Traffic will go through Cloudflare." : "Your server's IP becomes visible."}`)) return;
+      body = { ids, action: "proxy", proxied: on };
+    }
+    setBusy(button, true);
+    await runZoneBulk(z, body, act === "delete" ? `Delete ${n}` : `Proxy for ${n}`, done);
+    if (button.isConnected) setBusy(button, false);
+  };
+  const done = () => {
+    if (location.hash === `#/zone/${z.id}/dns`) render();
+  };
   $("#add").onclick = () => recordSheet(z, null, draw);
   $("#import").onclick = () => importSheet(z);
   draw();
@@ -851,6 +930,45 @@ async function zoneDns(z) {
       recordSheet(z, rec, draw);
     } else toast("That record no longer exists", true);
   }
+}
+
+async function runZoneBulk(z, body, title, after) {
+  try {
+    const result = await api(`zones/${z.id}/dns/bulk`, { method: "POST", body });
+    delete state.dns[z.id];
+    resultsSheet(title, result, after);
+  } catch (error) { toast(error.message, true); }
+}
+
+function ttlSheet(what, apply) {
+  openSheet(`<h2 id="sheet-title">Change TTL</h2>
+    <form class="form" id="ttl-form">
+      <label class="field"><span>New TTL for ${esc(what)}</span>
+        <select name="ttl">${TTLS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>
+      <p class="hint" style="margin:0">Proxied records always use Auto.</p>
+    </form>
+    <div class="actions"><button class="btn primary" id="ttl-go">Apply</button></div>`);
+  $("#ttl-go").onclick = async e => {
+    setBusy(e.currentTarget, true);
+    await apply(+$("#ttl-form").ttl.value);
+  };
+}
+
+// Per-item outcome of a bulk action: one failure never hides the rest.
+function resultsSheet(title, result, after) {
+  const failed = result.results.filter(r => !r.ok);
+  const items = [...failed, ...result.results.filter(r => r.ok)];
+  openSheet(`<h2 id="sheet-title">${esc(title)}</h2>
+    <p class="result-summary" role="status">${result.succeeded} done${result.failed ? `, <b>${result.failed} failed</b>` : ""}</p>
+    <ul class="card list results">${items.map(r => `
+      <li class="result ${r.ok ? "ok" : "fail"}">
+        <span class="mark" aria-hidden="true">${r.ok ? "✓" : "✕"}</span>
+        <span class="meta"><span class="visually-hidden">${r.ok ? "Done" : "Failed"}: </span>
+          <b>${esc(r.label)}</b><span>${esc(r.zone_name)}${r.error ? ` · ${esc(r.error)}` : ""}</span></span>
+      </li>`).join("")}</ul>
+    <div class="actions"><button class="btn primary" id="results-done">Done</button></div>`);
+  $("#results-done").onclick = () => closeSheet();
+  onSheetClose = after;
 }
 
 function recordSheet(z, rec, redraw, draft = null) {
@@ -1244,6 +1362,246 @@ async function zoneSecurity(z) {
   bindSettings(z);
 }
 
+// ---------- tools: work across domains ----------
+
+const TOOL_TABS = [["add", "Add records"], ["replace", "Replace"], ["templates", "Templates"]];
+
+async function renderTools(section = "add") {
+  if (!TOOL_TABS.some(([k]) => k === section)) section = "add";
+  setHeader("Bulk tools", "Work across domains", true);
+  hideTabs();
+  $("#refresh").hidden = true;
+  const zones = await loadZones();
+  view.innerHTML = `
+    <div class="range chips tool-tabs" role="tablist" aria-label="Bulk tools">${TOOL_TABS.map(([k, label]) =>
+      `<button class="chip" role="tab" id="tool-${k}" aria-controls="tool-panel" aria-selected="${k === section}" aria-pressed="${k === section}" tabindex="${k === section ? 0 : -1}" data-tool="${k}">${label}</button>`).join("")}</div>
+    <section id="tool-panel" role="tabpanel" aria-labelledby="tool-${section}"></section>`;
+  const tabs = [...view.querySelectorAll("[data-tool]")];
+  view.querySelector(".tool-tabs").onclick = e => {
+    const b = e.target.closest("[data-tool]");
+    if (b && b.dataset.tool !== section) go(`#/tools/${b.dataset.tool}`);
+  };
+  view.querySelector(".tool-tabs").onkeydown = e => {
+    const i = tabs.findIndex(t => t.dataset.tool === section);
+    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (next == null) return;
+    e.preventDefault();
+    const tab = tabs[(next + tabs.length) % tabs.length];
+    go(`#/tools/${tab.dataset.tool}`);
+  };
+  const panel = $("#tool-panel");
+  if (section === "add") toolAdd(panel, zones);
+  else if (section === "replace") toolReplace(panel, zones);
+  else await toolTemplates(panel, zones);
+}
+
+// A searchable list of checkboxes, grouped by connection when there are several.
+function zonePicker(container, zones, selected, { legend = "Domains", onChange } = {}) {
+  const many = connectionCount() > 1;
+  container.innerHTML = `<fieldset class="picker">
+    <legend>${esc(legend)} <span class="picker-count" role="status"></span></legend>
+    <div class="picker-tools">
+      <label class="search compact">${ICONS.search}<span class="visually-hidden">Filter domains</span><input type="search" placeholder="Filter domains" autocomplete="off"></label>
+      <button type="button" class="chip" data-all>Select all</button>
+    </div>
+    <ul class="picker-list"></ul></fieldset>`;
+  const input = $("input", container), list = $(".picker-list", container);
+  const shown = () => zones.filter(z => z.name.includes(input.value.trim().toLowerCase()));
+  const sync = () => {
+    $(".picker-count", container).textContent = `(${selected.size} of ${zones.length} selected)`;
+    const vis = shown();
+    $("[data-all]", container).textContent = vis.length && vis.every(z => selected.has(z.id)) ? "Clear" : "Select all";
+    onChange?.();
+  };
+  const draw = () => {
+    const vis = shown();
+    list.innerHTML = vis.map(z => `<li><label class="pick-row">
+      <input type="checkbox" value="${z.id}" ${selected.has(z.id) ? "checked" : ""}>
+      <span><b>${esc(z.name)}</b>${many ? `<small>${esc(z.connection_label)}</small>` : ""}</span></label></li>`).join("")
+      || '<li class="hint">No domains match</li>';
+    sync();
+  };
+  input.oninput = draw;
+  list.onchange = e => { e.target.checked ? selected.add(e.target.value) : selected.delete(e.target.value); sync(); };
+  $("[data-all]", container).onclick = () => {
+    const vis = shown(), all = vis.every(z => selected.has(z.id));
+    for (const z of vis) all ? selected.delete(z.id) : selected.add(z.id);
+    draw();
+  };
+  draw();
+}
+
+function recordRowHtml(r = { type: "A", name: "", content: "", ttl: 1, proxied: false, priority: 10 }, i = 0) {
+  return `<fieldset class="draft" data-row>
+    <legend>Record ${i + 1}</legend>
+    <div class="two">
+      <label class="field"><span>Type</span><select name="type">${RECORD_TYPES.map(t => `<option ${t === r.type ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="field"><span>TTL</span><select name="ttl">${TTLS.map(([v, l]) => `<option value="${v}" ${v === r.ttl ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+    </div>
+    <label class="field"><span>Name</span><input name="name" value="${esc(r.name)}" placeholder="@ for the domain itself" required autocapitalize="off" spellcheck="false"></label>
+    <label class="field"><span>Content</span><textarea name="content" rows="2" required autocapitalize="off" spellcheck="false">${esc(r.content)}</textarea></label>
+    <label class="field" data-prio><span>Priority</span><input name="priority" type="number" min="0" max="65535" value="${r.priority ?? 10}"></label>
+    <label class="inline-switch" data-proxy><span><b>Proxy through Cloudflare</b></span>
+      <span class="switch"><input type="checkbox" role="switch" name="proxied" ${r.proxied ? "checked" : ""}><span></span></span></label>
+    <button type="button" class="btn danger" data-remove>Remove record ${i + 1}</button>
+  </fieldset>`;
+}
+
+function syncDraft(row) {
+  const t = row.querySelector("[name=type]").value;
+  row.querySelector("[data-prio]").hidden = !["MX", "URI"].includes(t);
+  row.querySelector("[data-proxy]").hidden = !PROXIABLE.has(t);
+}
+
+function readDrafts(container) {
+  return [...container.querySelectorAll("[data-row]")].map(row => {
+    const f = name => row.querySelector(`[name=${name}]`);
+    const type = f("type").value;
+    return {
+      type, name: f("name").value.trim() || "@", content: f("content").value.trim(), ttl: +f("ttl").value,
+      ...(PROXIABLE.has(type) && { proxied: f("proxied").checked }),
+      ...(["MX", "URI"].includes(type) && { priority: +f("priority").value }),
+    };
+  });
+}
+
+function bindDrafts(container, rows) {
+  const draw = (focusLast = false) => {
+    container.innerHTML = rows.map((r, i) => recordRowHtml(r, i)).join("");
+    container.querySelectorAll("[data-row]").forEach(syncDraft);
+    container.querySelectorAll("[data-remove]").forEach(b => { b.hidden = rows.length === 1; });
+    if (focusLast) container.querySelector("[data-row]:last-child [name=name]")?.focus();
+  };
+  container.onchange = e => { if (e.target.name === "type") syncDraft(e.target.closest("[data-row]")); };
+  container.onclick = e => {
+    const b = e.target.closest("[data-remove]");
+    if (!b) return;
+    const keep = readDrafts(container);
+    keep.splice([...container.querySelectorAll("[data-row]")].indexOf(b.closest("[data-row]")), 1);
+    rows.splice(0, rows.length, ...keep);
+    draw();
+    container.querySelector("[name=name]")?.focus();
+  };
+  draw();
+  return { add() { rows.splice(0, rows.length, ...readDrafts(container), undefined); draw(true); }, redraw: draw };
+}
+
+function toolAdd(panel, zones) {
+  const selected = new Set();
+  const rows = [undefined];
+  panel.innerHTML = `
+    <p class="hint">Add the same records to several domains. Names are relative to each domain: <code>@</code> is the domain itself, <code>www</code> becomes www.<i>domain</i>. <code>{domain}</code> in the content becomes the domain name.</p>
+    <div id="add-zones" class="card pad"></div>
+    <h2 class="section-title">Records</h2>
+    <form id="drafts" class="card pad form flush" novalidate></form>
+    <div class="actions flush-x">
+      <button class="btn" id="draft-more">${ICONS.plus} Another record</button>
+      <button class="btn primary" id="add-go">Add records</button>
+    </div>`;
+  const button = $("#add-go");
+  zonePicker($("#add-zones"), zones, selected, {
+    legend: "Add to", onChange: () => { button.textContent = selected.size ? `Add to ${selected.size} domain${selected.size === 1 ? "" : "s"}` : "Add records"; },
+  });
+  const drafts = bindDrafts($("#drafts"), rows);
+  $("#draft-more").onclick = () => drafts.add();
+  button.onclick = async () => {
+    if (!selected.size) return toast("Pick at least one domain", true);
+    if (!$("#drafts").reportValidity()) return;
+    const records = readDrafts($("#drafts"));
+    const n = records.length * selected.size;
+    if (!confirm(`Create ${n} record${n === 1 ? "" : "s"}: ${records.length} in each of ${selected.size} domain${selected.size === 1 ? "" : "s"}?`)) return;
+    setBusy(button, true);
+    try {
+      const result = await api("dns/bulk-add", { method: "POST", body: { zone_ids: [...selected], records } });
+      state.dns = {};
+      resultsSheet(`Added records`, result);
+    } catch (error) { toast(error.message, true); }
+    finally { setBusy(button, false); }
+  };
+}
+
+function toolReplace(panel, zones) {
+  const selected = new Set(zones.map(z => z.id));
+  panel.innerHTML = `
+    <p class="hint">Find records by their content, for example every record pointing at an old IP. You see every match before anything changes.</p>
+    <form class="card pad form flush" id="find-form" autocomplete="off">
+      <label class="field"><span>Find content</span><input name="find" required placeholder="192.0.2.1" autocapitalize="off" spellcheck="false"></label>
+      <fieldset class="choice"><legend>Match</legend>
+        <label><input type="radio" name="mode" value="exact" checked> Whole value</label>
+        <label><input type="radio" name="mode" value="contains"> Contains</label></fieldset>
+      <fieldset class="choice"><legend>Then</legend>
+        <label><input type="radio" name="action" value="replace" checked> Replace</label>
+        <label><input type="radio" name="action" value="delete"> Delete records</label></fieldset>
+      <label class="field" id="replace-field"><span id="replace-label">Replace with</span><input name="replace" placeholder="198.51.100.1" autocapitalize="off" spellcheck="false"></label>
+      <label class="field"><span>Record type</span><select name="type"><option value="">Any type</option>${RECORD_TYPES.map(t => `<option>${t}</option>`).join("")}</select></label>
+      <details class="condition"><summary>Limit to some domains</summary><div id="find-zones"></div></details>
+      <button class="btn primary">Preview matches</button>
+    </form>
+    <div id="preview"></div>`;
+  const form = $("#find-form");
+  zonePicker($("#find-zones"), zones, selected, { legend: "Search in" });
+  const sync = () => {
+    const replacing = form.action.value === "replace";
+    $("#replace-field").hidden = !replacing;
+    form.replace.required = replacing;
+    $("#replace-label").textContent = form.mode.value === "exact" ? "Replace whole value with" : "Replace the matching part with";
+  };
+  form.onchange = sync; sync();
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!selected.size) return toast("Pick at least one domain", true);
+    const query = {
+      find: form.find.value.trim(), mode: form.mode.value, ...(form.type.value && { type: form.type.value }),
+      ...(form.action.value === "replace" && { replace: form.replace.value.trim() }),
+      ...(selected.size < zones.length && { zone_ids: [...selected] }),
+    };
+    const button = form.querySelector(".primary");
+    setBusy(button, true);
+    try {
+      const res = await api("dns/find", { method: "POST", body: query });
+      drawPreview(res, query, form.action.value);
+    } catch (error) { toast(error.message, true); }
+    finally { setBusy(button, false); }
+  };
+  const drawPreview = (res, query, action) => {
+    const box = $("#preview");
+    const chosen = new Set(res.matches.map((_, i) => i));
+    const verb = action === "delete" ? "Delete" : "Change";
+    box.innerHTML = `<h2 class="section-title" id="preview-title" tabindex="-1">${res.matches.length} match${res.matches.length === 1 ? "" : "es"} in ${res.zones_searched} domain${res.zones_searched === 1 ? "" : "s"}</h2>
+      ${res.unavailable.length ? `<p class="hint" role="alert">Couldn't search: ${esc(res.unavailable.join(", "))}</p>` : ""}
+      ${res.matches.length ? `<ul class="card list preview-list">${res.matches.map((m, i) => `
+        <li><label class="pick-row">
+          <input type="checkbox" data-i="${i}" checked>
+          <span><small>${esc(m.zone_name)} · ${esc(m.record.type)}</small><b>${esc(m.record.name)}</b>
+            <span class="diff"><del><span class="visually-hidden">Now: </span>${esc(m.record.content)}</del>${m.new_content != null ? `<ins><span class="visually-hidden">Becomes: </span>${esc(m.new_content)}</ins>` : ""}</span></span>
+        </label></li>`).join("")}</ul>
+        <div class="actions flush-x"><button class="btn ${action === "delete" ? "danger" : "primary"}" id="apply-go"></button></div>` : '<div class="card empty">Nothing matches</div>'}`;
+    $("#preview-title").focus();
+    const apply = $("#apply-go");
+    if (!apply) return;
+    const label = () => {
+      apply.textContent = `${verb} ${chosen.size} record${chosen.size === 1 ? "" : "s"}`;
+      apply.disabled = !chosen.size;
+    };
+    label();
+    $(".preview-list", box).onchange = e => { e.target.checked ? chosen.add(+e.target.dataset.i) : chosen.delete(+e.target.dataset.i); label(); };
+    apply.onclick = async () => {
+      const items = [...chosen].map(i => res.matches[i]).map(m => ({ zone_id: m.zone_id, record_id: m.record.id, content: m.record.content }));
+      if (!confirm(`${verb} ${items.length} record${items.length === 1 ? "" : "s"}? Each one is checked again before it changes.`)) return;
+      setBusy(apply, true);
+      try {
+        const result = await api("dns/apply", { method: "POST", body: { action, find: query.find, mode: query.mode, replace: query.replace, items } });
+        state.dns = {};
+        resultsSheet(action === "delete" ? "Deleted records" : "Replaced content", result, () => form.requestSubmit());
+      } catch (error) { toast(error.message, true); setBusy(apply, false); }
+    };
+  };
+}
+
+async function toolTemplates(panel) {
+  panel.innerHTML = '<div class="card empty">Templates arrive in the next step.</div>';
+}
+
 // ---------- sheet + toast ----------
 
 const sheet = $("#sheet"), backdrop = $("#backdrop");
@@ -1268,11 +1626,12 @@ async function submitSheet(button, write, update) {
   }
 }
 
-let sheetTimer, sheetFrame, previousFocus;
+let sheetTimer, sheetFrame, previousFocus, onSheetClose;
 function openSheet(html) {
   clearTimeout(sheetTimer);
   cancelAnimationFrame(sheetFrame);
   if (!sheet.contains(document.activeElement)) previousFocus = document.activeElement;
+  onSheetClose = null;
   sheet.innerHTML = `<div class="grab"></div>${html}`;
   sheet.setAttribute("aria-label", $("h2", sheet)?.textContent || "Details");
   sheet.hidden = backdrop.hidden = false;
@@ -1296,6 +1655,9 @@ function closeSheet() {
   resetDrag();
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
   previousFocus = null;
+  const after = onSheetClose;
+  onSheetClose = null;
+  after?.();
   const hide = () => { sheet.hidden = backdrop.hidden = true; };
   if (reducedMotion.matches) hide();
   else sheetTimer = setTimeout(hide, 320);

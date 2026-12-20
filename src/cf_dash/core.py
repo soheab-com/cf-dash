@@ -354,6 +354,24 @@ class Workspace:
 
         return await self.hub.dns.get(zone_id, load, fresh=fresh)
 
+    async def records_many(
+        self, clients: dict[str, Cloudflare], fresh: bool = False
+    ) -> dict[str, list[DnsRecord] | None]:
+        """Records for many zones, six at a time. A zone that can't be read maps to None."""
+
+        def loader(zone_id: str, cf: Cloudflare) -> Callable[[], Awaitable[list[DnsRecord] | None]]:
+            async def load() -> list[DnsRecord] | None:
+                try:
+                    return await self.records(zone_id, cf, fresh=fresh)
+                except (CloudflareError, httpx.HTTPError):
+                    return None
+
+            return load
+
+        ids = list(clients)
+        lists = await gather_limited([loader(z, clients[z]) for z in ids], limit=6)
+        return dict(zip(ids, lists, strict=True))
+
     # ----- search -----
 
     async def search(self, query: str, max_zones: int = 20, max_records: int = 60) -> SearchResult:
@@ -365,16 +383,8 @@ class Workspace:
             zones = listing.zones
             clients = await self.clients_for(z.id for z in zones)
 
-            def loader(zone: ZoneEntry) -> Callable[[], Awaitable[list[DnsRecord] | None]]:
-                async def load() -> list[DnsRecord] | None:
-                    try:
-                        return await self.records(zone.id, clients[zone.id])
-                    except (CloudflareError, httpx.HTTPError):
-                        return None
-
-                return load
-
-            record_lists = await gather_limited([loader(z) for z in zones], limit=6)
+            by_zone = await self.records_many(clients)
+            record_lists = [by_zone[z.id] for z in zones]
             hits: list[RecordHit] = []
             unavailable = [e.label for e in listing.errors]
             for zone, records in zip(zones, record_lists, strict=True):
