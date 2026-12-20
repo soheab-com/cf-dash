@@ -34,14 +34,18 @@ class ApiError extends Error {
   }
 }
 
-async function api(path, { method = "GET", body } = {}) {
+async function api(path, { method = "GET", body, signal = method === "GET" ? pageRequest?.signal : undefined } = {}) {
+  if (method === "GET" && signal && AbortSignal.any && AbortSignal.timeout) {
+    signal = AbortSignal.any([signal, AbortSignal.timeout(25000)]);
+  }
   const res = await fetch(`api/${path}`, {
-    method,
+    method, signal,
     headers: { Accept: "application/json", ...(method !== "GET" && { "X-CF-Dash": "1", "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: "same-origin",
   });
   const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
+  signal?.throwIfAborted();
   if (!res.ok) {
     const err = new ApiError(res.status, data);
     if (err.code === "not_connected") { state.connection = null; go("#/"); }
@@ -73,31 +77,106 @@ function setHeader(title, subtitle = "", back = false) {
   document.title = title === "Domains" ? "Domains" : `${title} · Domains`;
 }
 
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+function setBusy(control, busy) {
+  control.disabled = busy;
+  if (busy) control.setAttribute("aria-busy", "true");
+  else control.removeAttribute("aria-busy");
+}
+
+let pageRequest;
+let renderedRoute = "";
+let placeholderTimer;
+
+function loadingRows(count = 3) {
+  return `<div class="card loading-list">${'<div class="loading-row"><i></i><span></span></div>'.repeat(count)}</div>`;
+}
+
+function loadingPage(tab) {
+  const block = cls => `<div class="skeleton ${cls}"></div>`;
+  if (tab === "overview") {
+    return block("loading-strip") + `<div class="metrics">${block("loading-tile").repeat(4)}</div>` + block("loading-chart");
+  }
+  if (tab === "dns" || tab === "domains") {
+    return block("loading-search") + (tab === "dns" ? block("loading-strip") : "") + loadingRows(5);
+  }
+  return block("loading-heading") + loadingRows(tab === "ssl" ? 3 : 2) + block("loading-heading") + loadingRows();
+}
+
+// Animate only newly inserted surfaces, never the main element containing fixed controls.
+function reveal(container, refresh = false) {
+  if (reducedMotion.matches || !container.isConnected) return;
+  const elements = [...container.children].filter(el => !el.matches(".fab, [hidden]")).slice(0, 7);
+  elements.forEach((el, i) => {
+    el.animate([
+      { opacity: refresh ? .7 : .2, translate: refresh ? "none" : "0 6px" },
+      { opacity: 1, translate: "0 0" },
+    ], { duration: refresh ? 140 : 220, delay: refresh ? 0 : Math.min(i, 4) * 22, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
+  });
+}
+
 $("#back").onclick = () => go("#/");
-$("#refresh").onclick = async () => {
-  const btn = $("#refresh");
-  btn.classList.add("spin");
-  state.zones = null; state.dns = {}; state.settings = {}; state.zone = {}; state.redirects = {};
-  await render().catch(() => {});
-  btn.classList.remove("spin");
-};
+$("#refresh").onclick = () => render(true);
 function updateHeader() {
   $(".top").classList.toggle("scrolled", document.documentElement.dataset.theme !== "glass" && scrollY > 4);
 }
 addEventListener("scroll", updateHeader, { passive: true });
 document.addEventListener("designchange", updateHeader);
 
-async function render() {
+async function render(refresh = false) {
   closeSheet();
-  const [, page, zoneId, tab] = location.hash.match(/^#\/(zone)?\/?([0-9a-f]{32})?\/?(\w+)?/) || [];
+  const route = location.hash;
+  const [, page, zoneId, tab] = route.match(/^#\/(zone)?\/?([0-9a-f]{32})?\/?(\w+)?/) || [];
+  const section = zoneId ? tab || "overview" : "domains";
+  const label = TABS.find(([key]) => key === section)?.[1] || "domains";
+  const keep = refresh && route === renderedRoute && view.hasChildNodes();
+  const refreshButton = $("#refresh");
+  pageRequest?.abort();
+  pageRequest = new AbortController();
+  const { signal } = pageRequest;
+  clearTimeout(placeholderTimer);
+  const old = keep ? { zones: state.zones, zone: state.zone, dns: state.dns, settings: state.settings, redirects: state.redirects } : null;
+  if (refresh) Object.assign(state, { zones: null, zone: {}, dns: {}, settings: {}, redirects: {} });
+  refreshButton.disabled = true;
+  refreshButton.classList.toggle("spin", keep);
+  view.setAttribute("aria-busy", "true");
+  $("#load-status").textContent = `${keep ? "Refreshing" : "Loading"} ${label}`;
+  view.inert = true;
+  if (!keep) {
+    if (zoneId && !state.zone[zoneId]) setHeader(label, "", true);
+    if (renderedRoute !== route) window.scrollTo(0, 0);
+    const show = () => { view.innerHTML = loadingPage(section); };
+    if (!view.hasChildNodes()) show();
+    else placeholderTimer = setTimeout(show, 110);
+  }
   try {
-    if (state.connection === undefined) state.connection = await api("connection");
-    if (!state.connection.connected || location.hash === "#/token") return renderConnect();
-    if (page === "zone" && zoneId) return await renderZone(zoneId, tab || "overview");
-    return await renderZones();
+    if (state.connection == null) state.connection = await api("connection");
+    if (signal.aborted) return;
+    if (!state.connection.connected || route === "#/token") renderConnect();
+    else if (page === "zone" && zoneId) await renderZone(zoneId, section, keep);
+    else await renderZones();
+    if (signal.aborted) return;
+    renderedRoute = route;
+    reveal(view, keep);
   } catch (e) {
+    if (signal.aborted) return;
     if (e.code === "not_connected") return renderConnect();
-    view.innerHTML = `<div class="empty"><p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">Try again</button></div>`;
+    if (keep) {
+      Object.assign(state, old);
+      toast("Refresh failed. Showing previous data.", true);
+      return;
+    }
+    view.innerHTML = `<div class="card empty"><p>${esc(e.message)}</p><button class="btn" id="retry">Try again</button></div>`;
+    $("#retry").onclick = () => render();
+  } finally {
+    if (!signal.aborted) {
+      clearTimeout(placeholderTimer);
+      view.inert = false;
+      view.removeAttribute("aria-busy");
+      $("#load-status").textContent = "";
+      refreshButton.disabled = false;
+      refreshButton.classList.remove("spin");
+    }
   }
 }
 
@@ -136,7 +215,7 @@ function renderConnect() {
   $("#token-form").onsubmit = async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector("button");
-    btn.disabled = true; btn.textContent = "Checking…";
+    setBusy(btn, true); btn.textContent = "Checking…";
     try {
       await api("connection/token", { method: "POST", body: { token: e.target.token.value } });
       Object.assign(state, { connection: undefined, zones: null, dns: {}, settings: {}, zone: {}, redirects: {} });
@@ -145,7 +224,7 @@ function renderConnect() {
       render();
     } catch (err) {
       toast(err.message, true);
-      btn.disabled = false; btn.textContent = "Connect";
+      setBusy(btn, false); btn.textContent = "Connect";
     }
   };
 }
@@ -162,7 +241,6 @@ async function renderZones() {
   setHeader("Domains", state.connection.label);
   hideTabs();
   $("#refresh").hidden = false;
-  if (!state.zones) view.innerHTML = '<div class="card">' + '<div class="skeleton"></div>'.repeat(3) + "</div>";
   const zones = await loadZones();
   view.innerHTML = `
     <label class="search">${ICONS.search}<input id="zq" type="search" placeholder="Search domains" autocomplete="off"></label>
@@ -271,7 +349,12 @@ function showTabs(id, tab) {
   tabsEl.innerHTML = TABS.map(([k, label, icon]) =>
     `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${icon.replace("<svg ", "<svg data-navbar-icon ")}<span data-navbar-label>${label}</span></button>`
   ).join("");
-  const navigate = button => go(`#/zone/${id}/${button.dataset.tab}`);
+  const navigate = button => {
+    const next = `#/zone/${id}/${button.dataset.tab}`;
+    if (location.hash === next) {
+      window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
+    } else go(next);
+  };
   tabsEl.onclick = null;
   if (glass && mountGlass) {
     navbar = mountGlass(tabsEl, {
@@ -296,15 +379,14 @@ document.addEventListener("designchange", () => {
 $("#wall-blur").addEventListener("change", () => navbar?.refreshRefraction());
 $("#glass-tint").addEventListener("input", () => navbar?.setTransparency(glassTint()));
 
-async function renderZone(id, tab) {
+async function renderZone(id, tab, keep) {
   if (!state.zone[id]) state.zone[id] = await api(`zones/${id}`);
   const z = state.zone[id];
   setHeader(z.name, `${z.plan.name}`, true);
   $("#refresh").hidden = false;
   showTabs(id, tab);
-  view.innerHTML = '<div class="card">' + '<div class="skeleton"></div>'.repeat(4) + "</div>";
   const fn = { overview: zoneOverview, dns: zoneDns, ssl: zoneSsl, caching: zoneCaching, redirects: zoneRedirects, security: zoneSecurity }[tab] || zoneOverview;
-  await fn(z);
+  await fn(z, keep);
 }
 
 // overview
@@ -410,19 +492,31 @@ function drawTrend(rows, days) {
   show(+input.value);
 }
 
-async function zoneOverview(z) {
-  const days = state.days, current = view.firstElementChild;
-  const [rows, activity] = await Promise.all([
-    api(`zones/${z.id}/analytics?days=${state.days}`).catch((e) => ({ error: e.message })),
-    api(`activity?zone=${encodeURIComponent(z.name)}&limit=10`).catch(() => null),
-  ]);
-  if (days !== state.days || current !== view.firstElementChild) return;
-  const analytics = rows.error
+function displayTraffic(rows, days) {
+  const panel = $("#traffic");
+  panel.innerHTML = rows.error
     ? `<div class="card empty">Analytics unavailable · ${esc(rows.error)}</div>`
     : trafficDashboard(rows);
+  if (!$(".trend", panel)) return;
+  drawTrend(rows, days);
+  $(".metrics", panel).onclick = e => {
+    const tile = e.target.closest("[data-metric]");
+    if (!tile || tile.dataset.metric === selectedMetric) return;
+    selectedMetric = tile.dataset.metric;
+    for (const button of tile.parentElement.children) button.setAttribute("aria-pressed", button === tile);
+    drawTrend(rows, days);
+  };
+}
+
+async function zoneOverview(z, keep) {
+  const days = state.days, signal = pageRequest.signal;
+  const activity = api(`activity?zone=${encodeURIComponent(z.name)}&limit=10`).catch(() => null);
+  const rows = await api(`zones/${z.id}/analytics?days=${days}`).catch(error => ({ error: error.message }));
+  if (signal.aborted) return;
+  if (rows.error && keep && $("#traffic")) throw new Error(rows.error);
   view.innerHTML = `
     <div class="range chips">${[1, 7, 30].map((d) => `<button class="chip" data-d="${d}" aria-pressed="${d === state.days}">${d === 1 ? "24 hours" : `${d} days`}</button>`).join("")}</div>
-    ${analytics}
+    <div id="traffic"></div>
     <div class="section-title">Domain</div>
     <div class="card"><dl class="kv">
       <dt>Status</dt><dd>${statusBadge(z)}</dd>
@@ -435,38 +529,58 @@ async function zoneOverview(z) {
       <span class="switch"><input type="checkbox" id="pause" ${z.paused ? "checked" : ""} aria-label="Pause Cloudflare"><span></span></span>
     </li></ul></div>
     <div class="section-title">Recent changes from this app</div>
-    <ul class="card list activity">${!activity ? '<li class="empty">Activity unavailable</li>' : activity.length ? activity.map((a) => `
-      <li><div class="what">${esc(a.detail)}</div><div class="when">${esc(actionLabel(a.action))} · ${timeAgo(a.at)}</div></li>`).join("")
-      : '<li class="empty" style="padding:20px">Nothing changed here yet.</li>'}</ul>
+    <ul class="card list activity" aria-busy="true"><li><div class="skeleton"></div></li></ul>
     <div class="actions" style="padding:16px 0">
       <a class="btn block" href="https://dash.cloudflare.com/${z.account.id}/${z.name}" target="_blank" rel="noopener">${ICONS.ext} Open in Cloudflare</a>
     </div>`;
-  if ($(".trend")) {
-    drawTrend(rows, days);
-    $(".metrics").onclick = e => {
-      const tile = e.target.closest("[data-metric]");
-      if (!tile) return;
-      selectedMetric = tile.dataset.metric;
-      for (const button of tile.parentElement.children) button.setAttribute("aria-pressed", button === tile);
-      drawTrend(rows, days);
-    };
-  }
+  displayTraffic(rows, days);
+  const historyList = $(".activity");
+  activity.then(entries => {
+    if (signal.aborted || !historyList.isConnected) return;
+    historyList.innerHTML = !entries ? '<li class="empty">Activity unavailable</li>' : entries.length ? entries.map(a => `
+      <li><div class="what">${esc(a.detail)}</div><div class="when">${esc(actionLabel(a.action))} · ${timeAgo(a.at)}</div></li>`).join("")
+      : '<li class="empty" style="padding:20px">Nothing changed here yet.</li>';
+    historyList.removeAttribute("aria-busy");
+    reveal(historyList);
+  });
   $("#pause").onchange = async (e) => {
     const paused = e.target.checked;
     if (paused && !confirm(`Pause Cloudflare for ${z.name}? Your server's IP becomes visible.`)) { e.target.checked = false; return; }
-    e.target.disabled = true;
+    setBusy(e.target, true);
     try {
       const upd = await api(`zones/${z.id}/pause`, { method: "PATCH", body: { paused } });
-      Object.assign(z, upd); toast(paused ? "Paused" : "Cloudflare is back on"); zoneOverview(z);
-    } catch (err) { toast(err.message, true); e.target.checked = !paused; e.target.disabled = false; }
+      Object.assign(z, upd);
+      toast(paused ? "Paused" : "Cloudflare is back on");
+      setBusy(e.target, false);
+      if (e.target.isConnected) render(true);
+    } catch (err) { toast(err.message, true); e.target.checked = !paused; setBusy(e.target, false); }
   };
-  view.querySelector(".range").onclick = (e) => {
-    const b = e.target.closest("[data-d]"); if (!b) return;
-    for (const button of b.parentElement.children) button.setAttribute("aria-pressed", button === b);
-    state.days = +b.dataset.d;
-    $(".metrics")?.setAttribute("aria-busy", "true");
-    $(".trend")?.setAttribute("aria-busy", "true");
-    zoneOverview(z);
+  let latest;
+  view.querySelector(".range").onclick = async e => {
+    const button = e.target.closest("[data-d]");
+    if (!button || button.getAttribute("aria-pressed") === "true") return;
+    const days = +button.dataset.d;
+    for (const item of button.parentElement.children) item.setAttribute("aria-pressed", item === button);
+    latest?.abort();
+    const request = latest = new AbortController();
+    const cancel = () => request.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    const panel = $("#traffic");
+    panel.setAttribute("aria-busy", "true");
+    try {
+      const data = await api(`zones/${z.id}/analytics?days=${days}`, { signal: request.signal });
+      if (!panel.isConnected || request.signal.aborted) return;
+      state.days = days;
+      displayTraffic(data, days);
+      reveal(panel, true);
+    } catch (error) {
+      if (request.signal.aborted || !panel.isConnected) return;
+      for (const item of button.parentElement.children) item.setAttribute("aria-pressed", +item.dataset.d === state.days);
+      toast(error.message, true);
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      if (latest === request) panel.removeAttribute("aria-busy");
+    }
   };
 }
 
@@ -541,13 +655,13 @@ async function zoneDns(z) {
     if (proxy) {
       e.stopPropagation();
       const r = records.find((x) => x.id === proxy.dataset.proxy);
-      proxy.disabled = true;
+      setBusy(proxy, true);
       try {
         const upd = await api(`zones/${z.id}/dns/${r.id}`, { method: "PATCH", body: { proxied: !r.proxied } });
         Object.assign(r, upd);
         toast(upd.proxied ? "Proxied through Cloudflare" : "DNS only");
       } catch (err) { toast(err.message, true); }
-      draw();
+      if (proxy.isConnected) draw();
       return;
     }
     const row = e.target.closest(".rec");
@@ -618,21 +732,20 @@ function recordSheet(z, rec, redraw, draft = null) {
       comment: f.comment.value.trim() || null,
     };
     if (body.comment === null) delete body.comment;
-    $("#save").disabled = true;
-    try {
+    await submitSheet($("#save"), async () => {
       const list = state.dns[z.id];
       if (rec) Object.assign(rec, await api(`zones/${z.id}/dns/${rec.id}`, { method: "PATCH", body }));
       else list.push(await api(`zones/${z.id}/dns`, { method: "POST", body }));
-      closeSheet(); toast(rec ? "Saved" : "Record added"); redraw();
-    } catch (err) { toast(err.message, true); $("#save").disabled = false; }
+      return rec ? "Saved" : "Record added";
+    }, redraw);
   };
-  if (rec) $("#del").onclick = async () => {
+  if (rec) $("#del").onclick = async e => {
     if (!confirm(`Delete ${rec.type} ${rec.name}?`)) return;
-    try {
+    await submitSheet(e.currentTarget, async () => {
       await api(`zones/${z.id}/dns/${rec.id}`, { method: "DELETE" });
-      state.dns[z.id] = state.dns[z.id].filter((x) => x.id !== rec.id);
-      closeSheet(); toast("Deleted"); zoneDns(z);
-    } catch (err) { toast(err.message, true); }
+      if (state.dns[z.id]) state.dns[z.id] = state.dns[z.id].filter(x => x.id !== rec.id);
+      return "Deleted";
+    }, () => zoneDns(z));
   };
 }
 
@@ -654,25 +767,25 @@ function importSheet(z) {
     const fd = new FormData();
     fd.append("file", f.file.files[0]);
     fd.append("proxied", f.proxied.checked ? "true" : "false");
-    e.target.disabled = true; e.target.textContent = "Importing…";
-    try {
+    await submitSheet(e.currentTarget, async () => {
       const res = await fetch(`api/zones/${z.id}/import`, { method: "POST", body: fd, headers: { "X-CF-Dash": "1" } });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Import failed");
       delete state.dns[z.id];
-      closeSheet(); toast(`Added ${data.recs_added} of ${data.total_records_parsed} records`);
-      zoneDns(z);
-    } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Import"; }
+      return `Added ${data.recs_added} of ${data.total_records_parsed} records`;
+    }, () => render(true));
   };
 }
 
 // redirects
 
-async function zoneRedirects(z) {
+async function zoneRedirects(z, keep) {
   let rules;
   try {
     rules = state.redirects[z.id] ??= await api(`zones/${z.id}/redirects`);
   } catch (err) {
+    if (err.name === "AbortError") return;
+    if (keep) throw err;
     view.innerHTML = `<div class="card empty"><p>Couldn't load redirects: ${esc(err.message)}</p>
       <p class="hint">Your token needs the <b>Zone → Single Redirect → Edit</b> permission. Add it to the token on Cloudflare, then refresh.</p></div>`;
     return;
@@ -733,18 +846,17 @@ function redirectSheet(z, rule) {
       preserve_query: f.preserve_query.checked, enabled: f.enabled.checked, description: f.description.value.trim(),
       ...(path && { path }),
     };
-    e.target.disabled = true;
-    try {
+    await submitSheet(e.currentTarget, async () => {
       state.redirects[z.id] = await api(`zones/${z.id}/redirects${rule ? `/${rule.id}` : ""}`, { method: rule ? "PATCH" : "POST", body });
-      closeSheet(); toast(rule ? "Saved" : "Redirect added"); zoneRedirects(z);
-    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+      return rule ? "Saved" : "Redirect added";
+    }, () => zoneRedirects(z));
   };
-  if (rule) $("#del").onclick = async () => {
+  if (rule) $("#del").onclick = async e => {
     if (!confirm("Delete this redirect?")) return;
-    try {
+    await submitSheet(e.currentTarget, async () => {
       state.redirects[z.id] = await api(`zones/${z.id}/redirects/${rule.id}`, { method: "DELETE" });
-      closeSheet(); toast("Deleted"); zoneRedirects(z);
-    } catch (err) { toast(err.message, true); }
+      return "Deleted";
+    }, () => zoneRedirects(z));
   };
 }
 
@@ -758,7 +870,7 @@ async function loadSettings(z) {
 async function saveSetting(z, key, value, el) {
   const s = state.settings[z.id];
   const old = s[key]?.value;
-  if (el) el.disabled = true;
+  if (el) setBusy(el, true);
   try {
     const res = await api(`zones/${z.id}/settings/${key}`, { method: "PATCH", body: { value } });
     s[key] = res;
@@ -768,7 +880,7 @@ async function saveSetting(z, key, value, el) {
     toast(err.message, true);
     if (s[key]) s[key].value = old;
     return false;
-  } finally { if (el) el.disabled = false; }
+  } finally { if (el) setBusy(el, false); }
 }
 
 function toggleRow(z, s, key, title, desc, on = "on", off = "off") {
@@ -827,13 +939,14 @@ async function zoneSsl(z) {
   $("#ssl").onclick = async (e) => {
     const b = e.target.closest("[data-v]"); if (!b || b.getAttribute("aria-pressed") === "true") return;
     if (b.dataset.v === "off" && !confirm("Turn HTTPS off for this domain?")) return;
-    if (await saveSetting(z, "ssl", b.dataset.v)) $("#ssl").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    if (await saveSetting(z, "ssl", b.dataset.v, b) && b.isConnected) $("#ssl").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
   };
   bindSettings(z);
 }
 
 async function loadCerts(z) {
   const el = $("#certs");
+  el.setAttribute("aria-busy", "true");
   try {
     const packs = await api(`zones/${z.id}/certificates`);
     if (!el.isConnected) return;
@@ -845,14 +958,16 @@ async function loadCerts(z) {
       return `<li class="row"><span class="label"><b>${esc(p.hosts.join(", "))}</b>
         <span>${esc(p.type === "universal" ? "Universal" : p.type)}${p.certificate_authority ? ` · ${esc(p.certificate_authority.replace("_", " "))}` : ""}${exp ? ` · renews by ${new Date(exp).toLocaleDateString()}` : ""}</span></span>${badge}</li>`;
     }).join("") : '<li class="empty" style="padding:20px">No certificates on this domain</li>';
+    reveal(el);
   } catch (err) {
-    if (el.isConnected) el.innerHTML = `<li class="row"><span class="label"><span>Couldn't load: ${esc(err.message)}. The token needs SSL and Certificates read access.</span></span></li>`;
-  }
+    if (err.name !== "AbortError" && el.isConnected) el.innerHTML = `<li class="row"><span class="label"><span>Couldn't load: ${esc(err.message)}. The token needs SSL and Certificates read access.</span></span></li>`;
+  } finally { el.removeAttribute("aria-busy"); }
 }
 
 async function loadDnssec(z) {
   const el = $("#dnssec");
   const draw = (d) => {
+    if (!el.isConnected) return;
     const on = d.status === "active", pending = d.status === "pending";
     el.innerHTML = `
       <div class="row"><span class="label"><b>DNSSEC</b><span>${on ? "On. Lookups for this domain are signed." : pending ? "Waiting for the DS record at your registrar." : "Signs DNS answers so they can't be faked."}</span></span>
@@ -863,14 +978,14 @@ async function loadDnssec(z) {
     $("#dsec").onchange = async (e) => {
       const want = e.target.checked;
       if (!want && !confirm("Turn DNSSEC off? Remove the DS record at your registrar first, or the domain can stop resolving.")) { e.target.checked = true; return; }
-      e.target.disabled = true;
+      setBusy(e.target, true);
       try { draw(await api(`zones/${z.id}/dnssec`, { method: "PATCH", body: { enabled: want } })); toast("Saved"); }
-      catch (err) { toast(err.message, true); e.target.checked = !want; e.target.disabled = false; }
+      catch (err) { toast(err.message, true); e.target.checked = !want; setBusy(e.target, false); }
     };
     $("#dscopy")?.addEventListener("click", () => navigator.clipboard.writeText(d.ds).then(() => toast("Copied")));
   };
-  try { const d = await api(`zones/${z.id}/dnssec`); if (el.isConnected) draw(d); }
-  catch (err) { if (el.isConnected) el.innerHTML = `<div class="row"><span class="label"><span>Couldn't load DNSSEC: ${esc(err.message)}</span></span></div>`; }
+  try { const d = await api(`zones/${z.id}/dnssec`); if (el.isConnected) { draw(d); reveal(el); } }
+  catch (err) { if (err.name !== "AbortError" && el.isConnected) el.innerHTML = `<div class="row"><span class="label"><span>Couldn't load DNSSEC: ${esc(err.message)}</span></span></div>`; }
 }
 
 async function zoneCaching(z) {
@@ -905,16 +1020,18 @@ async function zoneCaching(z) {
       ${toggleRow(z, s, "ipv6", "IPv6", "Answer visitors over IPv6")}
     </ul>`;
   const purge = async (body, btn) => {
-    btn.disabled = true;
+    setBusy(btn, true);
     try { await api(`zones/${z.id}/purge`, { method: "POST", body }); toast("Cache purged"); }
-    catch (err) { toast(err.message, true); }
-    btn.disabled = false;
+    catch (err) { toast(err.message, true); return false; }
+    finally { setBusy(btn, false); }
+    return true;
   };
   $("#purge-all").onclick = (e) => confirm(`Purge everything cached for ${z.name}?`) && purge({ everything: true }, e.target);
   $("#purge-urls").onclick = (e) => {
     const files = $("#pf").files.value.split(/\s+/).map((x) => x.trim()).filter(Boolean);
     if (!files.length) return toast("Add at least one URL", true);
-    purge({ files: files.slice(0, 30) }, e.target).then(() => { $("#pf").files.value = ""; });
+    const input = $("#pf").files;
+    purge({ files: files.slice(0, 30) }, e.target).then(ok => { if (ok) input.value = ""; });
   };
   bindSettings(z);
 }
@@ -936,12 +1053,13 @@ async function zoneSecurity(z) {
       ${toggleRow(z, s, "email_obfuscation", "Email address obfuscation", "Hide email addresses in HTML from scrapers while keeping them visible to visitors.")}
       ${toggleRow(z, s, "hotlink_protection", "Hotlink protection", "Block other sites from embedding your images. This can affect previews and feeds.")}
     </ul>`;
-  view.insertAdjacentHTML("beforeend", '<div class="section-title">Custom WAF rules</div><div id="waf">Loading…</div>');
+  view.insertAdjacentHTML("beforeend", `<div class="section-title">Custom WAF rules</div><div id="waf" aria-busy="true">${loadingRows(2)}</div>`);
   loadFirewall(z, $("#waf"));
   $("#uam").onchange = async (e) => {
     const on = e.target.checked;
-    if (await saveSetting(z, "security_level", on ? "under_attack" : "medium", e.target)) zoneSecurity(z);
-    else e.target.checked = !on;
+    const ok = await saveSetting(z, "security_level", on ? "under_attack" : "medium", e.target);
+    if (!ok) e.target.checked = !on;
+    else if (e.target.isConnected) zoneSecurity(z);
   };
   bindSettings(z);
 }
@@ -950,53 +1068,97 @@ async function zoneSecurity(z) {
 
 const sheet = $("#sheet"), backdrop = $("#backdrop");
 
+// Keep writes independent from route cancellation. A late response must never
+// close a different editor or render a previous zone over the current one.
+async function submitSheet(button, write, update) {
+  if (button.disabled) return;
+  const { signal } = pageRequest;
+  const buttons = [...sheet.querySelectorAll("button:enabled")];
+  buttons.forEach(b => { b.disabled = true; });
+  setBusy(button, true);
+  try {
+    const message = await write();
+    if (sheet.contains(button)) closeSheet();
+    toast(message);
+    if (!signal.aborted) await update();
+  } catch (error) {
+    toast(error.message, true);
+    setBusy(button, false);
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+
+let sheetTimer, sheetFrame, previousFocus;
 function openSheet(html) {
+  clearTimeout(sheetTimer);
+  cancelAnimationFrame(sheetFrame);
+  if (!sheet.contains(document.activeElement)) previousFocus = document.activeElement;
   sheet.innerHTML = `<div class="grab"></div>${html}`;
+  sheet.setAttribute("aria-label", $("h2", sheet)?.textContent || "Details");
   sheet.hidden = backdrop.hidden = false;
   sheet.scrollTop = 0;
-  requestAnimationFrame(() => requestAnimationFrame(() => { sheet.classList.add("open"); backdrop.classList.add("open"); }));
+  sheet.tabIndex = -1;
+  sheet.focus({ preventScroll: true });
+  const open = () => {
+    sheet.classList.add("open");
+    backdrop.classList.add("open");
+  };
+  if (reducedMotion.matches) open();
+  else sheetFrame = requestAnimationFrame(() => { sheetFrame = requestAnimationFrame(open); });
 }
 
 function closeSheet() {
   if (sheet.hidden) return;
-  sheet.classList.remove("open"); backdrop.classList.remove("open");
-  sheet.style.transform = "";
-  setTimeout(() => { if (!sheet.classList.contains("open")) sheet.hidden = backdrop.hidden = true; }, 350);
+  cancelAnimationFrame(sheetFrame);
+  clearTimeout(sheetTimer);
+  sheet.classList.remove("open");
+  backdrop.classList.remove("open");
+  resetDrag();
+  if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+  previousFocus = null;
+  const hide = () => { sheet.hidden = backdrop.hidden = true; };
+  if (reducedMotion.matches) hide();
+  else sheetTimer = setTimeout(hide, 320);
 }
 backdrop.onclick = closeSheet;
-addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
+addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
 
-// Drag the sheet down to close it; dragging up past the top resists like a rubber band.
-let drag = null;
-sheet.addEventListener("touchstart", (e) => {
-  if (sheet.scrollTop > 0 || e.target.closest("input, textarea, select")) return;
-  drag = { y: e.touches[0].clientY, dy: 0 };
-  sheet.style.transition = "none";
-}, { passive: true });
-sheet.addEventListener("touchmove", (e) => {
-  if (!drag) return;
-  const dy = e.touches[0].clientY - drag.y;
-  drag.dy = dy;
-  const shown = dy > 0 ? dy : -Math.pow(-dy, 0.7);
-  sheet.style.transform = `translateY(${shown}px)`;
-}, { passive: true });
-sheet.addEventListener("touchend", () => {
-  if (!drag) return;
-  sheet.style.transition = "";
-  sheet.style.transform = "";
-  if (drag.dy > 110) closeSheet();
+// Drag only the handle so scrolling a long editor never moves the entire sheet.
+let drag;
+function resetDrag() {
   drag = null;
+  sheet.style.transition = "";
+  sheet.style.translate = "";
+}
+sheet.addEventListener("pointerdown", e => {
+  if (!e.target.closest(".grab") || !e.isPrimary || e.button !== 0) return;
+  sheet.setPointerCapture(e.pointerId);
+  drag = { id: e.pointerId, start: e.clientY };
+  sheet.style.transition = "none";
 });
+sheet.addEventListener("pointermove", e => {
+  if (drag?.id === e.pointerId) sheet.style.translate = `0 ${Math.max(0, e.clientY - drag.start)}px`;
+});
+sheet.addEventListener("pointerup", e => {
+  if (drag?.id !== e.pointerId) return;
+  if (e.clientY - drag.start > Math.min(110, sheet.offsetHeight * .3)) closeSheet();
+  else resetDrag();
+});
+sheet.addEventListener("lostpointercapture", resetDrag);
 
-let toastTimer;
+let toastTimer, toastHide;
 function toast(msg, error = false) {
   const t = $("#toast");
+  clearTimeout(toastTimer);
+  clearTimeout(toastHide);
   t.textContent = msg;
   t.classList.toggle("error", error);
   t.hidden = false;
   requestAnimationFrame(() => t.classList.add("show"));
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.classList.remove("show"); setTimeout(() => (t.hidden = true), 300); }, error ? 4500 : 2200);
+  toastTimer = setTimeout(() => {
+    t.classList.remove("show");
+    toastHide = setTimeout(() => (t.hidden = true), reducedMotion.matches ? 0 : 240);
+  }, error ? 4500 : 2200);
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => {});
@@ -1007,13 +1169,17 @@ function editableRule(rule) {
 }
 
 async function loadFirewall(z, container) {
+  if (!container.isConnected) return;
+  container.setAttribute("aria-busy", "true");
   let rules;
   try {
     rules = await api(`zones/${z.id}/firewall`);
   } catch (err) {
+    if (err.name === "AbortError") return;
     container.innerHTML = `<p class="hint">${esc(err.message)} · Check Zone WAF permissions.</p>`;
     return;
-  }
+  } finally { container.removeAttribute("aria-busy"); }
+  if (!container.isConnected) return;
   container.innerHTML = `<ul class="card list">${rules.map((r, i) => {
     const active = r.enabled !== false;
     const action = r.action.replaceAll("_", " ");
@@ -1026,6 +1192,7 @@ async function loadFirewall(z, container) {
       </span>${ICONS.chev}</button></li>`;
   }).join("") || '<li class="empty">No custom rules yet</li>'}</ul>
     <button class="btn block waf-add" data-rule="new">Add custom rule</button>`;
+  reveal(container);
   container.onclick = e => {
     const button = e.target.closest("[data-rule]");
     if (button) firewallSheet(z, container, rules[button.dataset.rule]);
@@ -1090,14 +1257,10 @@ function firewallSheet(z, container, rule) {
     }
     const body = { ...Object.fromEntries(new FormData(form)), enabled: fields.enabled.checked, id: rule?.id };
     if (body.enabled && !confirm(`Apply ${body.action.replaceAll("_", " ")} to matching requests on ${z.name} now?`)) return;
-    const save = $(".primary", form);
-    save.disabled = true;
-    try {
+    await submitSheet($(".primary", form), async () => {
       await api(`zones/${z.id}/firewall`, { method: "POST", body });
-      if (form.isConnected) closeSheet();
-      toast("Rule saved");
-      loadFirewall(z, container);
-    } catch (err) { toast(err.message, true); save.disabled = false; }
+      return "Rule saved";
+    }, () => loadFirewall(z, container));
   };
 }
 
