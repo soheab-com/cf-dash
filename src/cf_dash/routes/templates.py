@@ -13,7 +13,7 @@ from litestar.params import JSONBody, PathParameter
 from sqlalchemy import select
 
 from ..bulk import BulkResult, Job, body_summary, create_job, run, skipped_job, zone_names
-from ..core import Workspace
+from ..core import Workspace, plural
 from ..models import DnsTemplate
 from ..templates import TemplateFile, TemplateIn, TemplateRecord, ZonePlan, plan
 from .deps import HEX32, Ok
@@ -94,6 +94,9 @@ class TemplateController(Controller):
         await _name_free(workspace, name)
         t = DnsTemplate(name=name, description=data.description.strip(), records=msgspec.to_builtins(data.records))
         workspace.session.add(t)
+        await workspace.log(
+            "", "template.save", f"Created template {name} ({plural(len(data.records), 'record')})", commit=False
+        )
         await workspace.session.commit()
         return describe(t)
 
@@ -104,13 +107,18 @@ class TemplateController(Controller):
         t = await _template(workspace, template_id)
         name = data.name.strip()
         await _name_free(workspace, name, t.id)
+        old = t.name
         t.name, t.description, t.records = name, data.description.strip(), msgspec.to_builtins(data.records)
+        renamed = f" (was {old})" if old != name else ""
+        await workspace.log("", "template.save", f"Edited template {name}{renamed}", commit=False)
         await workspace.session.commit()
         return describe(t)
 
     @delete("/{template_id:int}", status_code=200)
     async def remove(self, template_id: TemplateId, workspace: NamedDependency[Workspace]) -> Ok:
-        await workspace.session.delete(await _template(workspace, template_id))
+        t = await _template(workspace, template_id)
+        await workspace.session.delete(t)
+        await workspace.log("", "template.delete", f"Deleted template {t.name}", commit=False)
         await workspace.session.commit()
         return Ok()
 
@@ -138,6 +146,9 @@ class TemplateController(Controller):
             else:
                 t.description, t.records = item.description, records
                 updated += 1
+        await workspace.log(
+            "", "template.import", f"Imported templates: {created} new, {updated} replaced", commit=False
+        )
         await workspace.session.commit()
         return ImportOut(created, updated)
 

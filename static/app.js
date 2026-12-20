@@ -18,6 +18,7 @@ const ICONS = {
   copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  log: '<svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
   more: '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg>',
   code: '<svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v7"/></svg>',
@@ -164,6 +165,7 @@ async function render(refresh = false) {
     if (!state.connection.connected || route === "#/token" || replace) renderConnect(replace ? +replace[1] : null);
     else if (route.startsWith("#/tools")) await renderTools(route.split("/")[2]);
     else if (route === "#/tunnels") await renderTunnels(refresh);
+    else if (route.startsWith("#/audit")) await renderAudit();
     else if (page === "zone" && zoneId) await renderZone(zoneId, section, keep);
     else await renderZones(refresh);
     if (signal.aborted) return;
@@ -396,9 +398,10 @@ async function renderZones(refresh = false) {
       <p class="hint" id="sr-status" role="status"></p>
       <ul class="card list hits" id="sr-list"></ul>
     </section>
-    <div class="actions" style="padding:16px 0">
+    <div class="actions home-actions">
       <a class="btn" href="#/tools">${ICONS.dns} Bulk tools</a>
       <a class="btn" href="#/tunnels">${ICONS.tunnel} Tunnels</a>
+      <a class="btn" href="#/audit">${ICONS.log} Audit log</a>
       <button class="btn" id="settings-btn">${ICONS.gear} Connections</button>
     </div>`;
   const draw = () => {
@@ -808,8 +811,9 @@ async function zoneOverview(z, keep) {
       <span class="label"><b>Pause Cloudflare</b><span>${z.paused ? "Paused. Traffic goes straight to your server, without proxy, cache or protection." : "Send traffic straight to your server. DNS keeps working."}</span></span>
       <span class="switch"><input type="checkbox" id="pause" ${z.paused ? "checked" : ""} aria-label="Pause Cloudflare"><span></span></span>
     </li></ul></div>
-    <div class="section-title">Recent changes from this app</div>
+    <h2 class="section-title">Recent changes from this app</h2>
     <ul class="card list activity" aria-busy="true"><li><div class="skeleton"></div></li></ul>
+    <a class="btn block see-all" href="#/audit?zone=${encodeURIComponent(z.name)}">${ICONS.log} Full audit log for ${esc(z.name)}</a>
     <div class="actions" style="padding:16px 0">
       <a class="btn block" href="https://dash.cloudflare.com/${z.account.id}/${z.name}" target="_blank" rel="noopener">${ICONS.ext} Open in Cloudflare</a>
     </div>`;
@@ -864,7 +868,12 @@ async function zoneOverview(z, keep) {
   };
 }
 
-const actionLabel = (a) => ({ access_rule: "IP access rule", "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record", setting: "Setting", purge: "Cache purged", "dns.import": "Imported records", firewall: "Custom rule", redirect: "Redirect", zone: "Domain" })[a] || a;
+const actionLabel = (a) => ({
+  access_rule: "IP access rule", "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record",
+  setting: "Setting", purge: "Cache purged", "dns.import": "Imported records", firewall: "Custom rule", redirect: "Redirect", zone: "Domain",
+  "connection.add": "Connection added", "connection.remove": "Connection removed", "connection.rename": "Connection renamed",
+  "connection.token": "Credentials replaced", "template.save": "Template saved", "template.delete": "Template deleted", "template.import": "Templates imported",
+})[a] || a;
 
 function timeAgo(iso) {
   const s = (Date.now() - new Date(iso)) / 1000;
@@ -1678,6 +1687,145 @@ async function loadEvents(z, container) {
     </li>`;
   }).join("")}</ul>` : '<div class="card empty">No security events in the last 24 hours</div>';
   reveal(container);
+}
+
+// ---------- audit log ----------
+
+const AUDIT_FILTERS = ["q", "zone", "category", "source", "connection", "period"];
+const PERIODS = [["", "Any time"], ["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]];
+const auditParams = () => new URLSearchParams(location.hash.split("?")[1] || "");
+
+function auditQuery(filters) {
+  const q = new URLSearchParams();
+  for (const key of AUDIT_FILTERS) {
+    const value = filters.get(key);
+    if (!value) continue;
+    if (key === "period") q.set("since", new Date(Date.now() - +value * 86400000).toISOString());
+    else q.set(key, value);
+  }
+  return q;
+}
+
+function dayLabel(d) {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - day) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
+}
+
+function auditItem(e) {
+  const at = new Date(e.at);
+  const zone = e.zone ? (e.zone_id && state.zone[e.zone_id] ? `<a href="#/zone/${e.zone_id}/overview">${esc(e.zone)}</a>` : esc(e.zone)) : "App-wide";
+  return `<li class="audit-item">
+    <div class="audit-head"><b>${esc(actionLabel(e.action))}</b>
+      <time datetime="${esc(e.at)}" title="${esc(at.toLocaleString())}">${at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time></div>
+    <div class="what">${esc(e.detail)}</div>
+    <div class="when">${zone}${e.connection && connectionCount() > 1 ? ` · ${esc(e.connection)}` : ""}${e.source === "mcp" ? ' · <span class="badge source-mcp">MCP</span>' : ""}</div>
+  </li>`;
+}
+
+async function renderAudit() {
+  setHeader("Audit log", "Every change made through this app", true);
+  hideTabs();
+  $("#refresh").hidden = false;
+  const filters = auditParams();
+  const [facets] = await Promise.all([api("audit/facets"), state.zones ? null : loadZones().catch(() => null)]);
+  if (facets.total) setHeader("Audit log", `${facets.total.toLocaleString()} change${facets.total === 1 ? "" : "s"} since ${new Date(facets.oldest).toLocaleDateString()}`, true);
+  const select = (key, label, options) => `<label class="field"><span>${label}</span><select data-filter="${key}">
+    ${options.map(([value, text]) => `<option value="${esc(value)}" ${filters.get(key) === value ? "selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+  const counted = (list, all) => [["", all], ...list.map(x => [x.key, `${x.label} (${x.count.toLocaleString()})`])];
+  view.innerHTML = `
+    <label class="search">${ICONS.search}<span class="visually-hidden">Search the audit log</span>
+      <input id="aq" type="search" placeholder="Search changes" autocomplete="off" value="${esc(filters.get("q") || "")}"></label>
+    <details class="card audit-filters" ${AUDIT_FILTERS.some(k => k !== "q" && filters.get(k)) ? "open" : ""}>
+      <summary>Filters<span id="filter-count"></span></summary>
+      <div class="filter-grid">
+        ${select("zone", "Domain", counted(facets.zones, "All domains"))}
+        ${select("category", "Type", counted(facets.categories, "All types"))}
+        ${select("period", "When", PERIODS)}
+        ${facets.sources.length > 1 || filters.get("source") ? select("source", "Made from", counted(facets.sources, "Web and MCP")) : ""}
+        ${facets.connections.length > 1 || filters.get("connection") ? select("connection", "Connection", counted(facets.connections, "All connections")) : ""}
+      </div>
+      <div class="actions"><button class="btn" id="clear-filters" type="button">Clear filters</button>
+        <a class="btn" id="export" download>${ICONS.download} Export CSV</a></div>
+    </details>
+    <p class="hint" id="audit-status" role="status"></p>
+    <div id="audit-list"></div>
+    <button class="btn block" id="audit-more" hidden>Show older changes</button>`;
+  const list = $("#audit-list");
+  const more = $("#audit-more");
+  let next = null, items = [], request;
+
+  const draw = () => {
+    const groups = [];
+    for (const e of items) {
+      const label = dayLabel(new Date(e.at));
+      if (groups.at(-1)?.[0] !== label) groups.push([label, []]);
+      groups.at(-1)[1].push(e);
+    }
+    list.innerHTML = groups.map(([label, es]) => `<h2 class="section-title">${esc(label)}</h2>
+      <ul class="card list activity audit">${es.map(auditItem).join("")}</ul>`).join("")
+      || `<div class="card empty">${facets.total ? "No changes match these filters" : "Nothing has been changed through this app yet."}</div>`;
+    more.hidden = next == null;
+  };
+
+  const load = async (append = false) => {
+    request?.abort();
+    request = new AbortController();
+    const q = auditQuery(filters);
+    if (append && next != null) q.set("before", next);
+    $("#export").href = `api/audit/export?${auditQuery(filters)}`;
+    const active = AUDIT_FILTERS.filter(k => k !== "q" && filters.get(k)).length;
+    $("#filter-count").textContent = active ? ` · ${active} on` : "";
+    list.setAttribute("aria-busy", "true");
+    if (append) setBusy(more, true);
+    try {
+      const res = await api(`audit?${q}`, { signal: request.signal });
+      if (!list.isConnected) return;
+      items = append ? items.concat(res.items) : res.items;
+      next = res.next_before;
+      draw();
+      $("#audit-status").textContent = `${items.length} change${items.length === 1 ? "" : "s"} shown${next != null ? ", more below" : ""}`;
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      toast(err.message, true);
+    } finally {
+      list.removeAttribute("aria-busy");
+      if (more.isConnected) setBusy(more, false);
+    }
+  };
+
+  const update = () => {
+    const hash = `#/audit${filters.toString() ? `?${filters}` : ""}`;
+    history.replaceState(null, "", hash);
+    renderedRoute = hash;
+    load();
+  };
+  view.querySelector(".filter-grid").onchange = (e) => {
+    const key = e.target.dataset.filter;
+    if (!key) return;
+    if (e.target.value) filters.set(key, e.target.value); else filters.delete(key);
+    update();
+  };
+  let timer;
+  $("#aq").oninput = (e) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const v = e.target.value.trim();
+      if (v) filters.set("q", v); else filters.delete("q");
+      update();
+    }, 300);
+  };
+  $("#clear-filters").onclick = () => {
+    for (const k of AUDIT_FILTERS) filters.delete(k);
+    view.querySelectorAll("[data-filter]").forEach(sel => { sel.value = ""; });
+    $("#aq").value = "";
+    update();
+  };
+  more.onclick = () => load(true);
+  await load();
 }
 
 // ---------- tunnels ----------

@@ -48,14 +48,18 @@ class ZoneLink(BigIntAuditBase):
 
 
 class Change(BigIntAuditBase):
-    """One change made through this app, for the activity list."""
+    """One change made through this app (web or MCP), for the audit log."""
 
     __tablename__ = "change"
 
+    # Zone name, or "" for changes that aren't about one zone (connections, templates).
     zone: Mapped[str] = mapped_column(String(255), index=True)
-    action: Mapped[str] = mapped_column(String(40))
+    action: Mapped[str] = mapped_column(String(40), index=True)
     detail: Mapped[str] = mapped_column(String(2000))
     source: Mapped[str] = mapped_column(String(10), default="web")
+    zone_id: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    # Label of the connection used, kept as text so the entry survives removing the connection.
+    connection: Mapped[str] = mapped_column(String(100), default="", server_default="")
 
 
 class DnsTemplate(BigIntAuditBase):

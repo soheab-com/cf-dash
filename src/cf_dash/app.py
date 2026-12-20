@@ -32,7 +32,7 @@ from litestar.types import ASGIApp, Receive, Scope, Send
 from .cloudflare import CloudflareError, NotConnected
 from .config import Settings, get_settings
 from .core import Hub, MissingPermission, UnknownConnection, UnknownZone, prepare_database
-from .routes.activity import ActivityController
+from .routes.activity import ActivityController, AuditController
 from .routes.bulk import CrossZoneController, ZoneBulkController
 from .routes.connections import ConnectionController, OAuthController
 from .routes.deps import provide_workspace
@@ -150,6 +150,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             ZoneListController,
             ZoneController,
             ActivityController,
+            AuditController,
             SearchController,
             ZoneBulkController,
             CrossZoneController,

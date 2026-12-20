@@ -156,6 +156,9 @@ class ConnectionController(Controller):
         await workspace.session.flush()
         await workspace.remember(conn, zones)
         workspace.hub.zones.put(conn.id, zones)
+        await workspace.log(
+            "", "connection.add", f"Added {conn.label} ({conn.detail})", commit=False, connection=conn.label
+        )
         await workspace.session.commit()
         return describe(conn)
 
@@ -167,6 +170,7 @@ class ConnectionController(Controller):
             await _revoke(state.http, settings, conn)
             await workspace.session.delete(conn)
             workspace.forget_connection(conn.id)
+            await workspace.log("", "connection.remove", f"Removed {conn.label}", commit=False, connection=conn.label)
         await workspace.session.commit()
         workspace.hub.names.clear()
         return Ok()
@@ -176,7 +180,9 @@ class ConnectionController(Controller):
         self, connection_id: ConnectionId, data: JSONBody[RenameIn], workspace: NamedDependency[Workspace]
     ) -> ConnectionOut:
         conn = await workspace.connection(connection_id)
-        conn.label = data.label.strip()
+        old, conn.label = conn.label, data.label.strip()
+        if old != conn.label:
+            await workspace.log("", "connection.rename", f"{old} → {conn.label}", commit=False, connection=conn.label)
         await workspace.session.commit()
         return describe(conn)
 
@@ -202,6 +208,9 @@ class ConnectionController(Controller):
         conn.status, conn.error = "ok", ""
         conn.detail = f"API token, {plural(len(zones), 'domain')}"
         workspace.forget_connection(conn.id)
+        await workspace.log(
+            "", "connection.token", f"New API token for {conn.label}", commit=False, connection=conn.label
+        )
         await workspace.session.commit()
         return describe(conn)
 
@@ -216,6 +225,7 @@ class ConnectionController(Controller):
         conn = await workspace.connection(connection_id)
         await _revoke(state.http, settings, conn)
         await workspace.session.delete(conn)
+        await workspace.log("", "connection.remove", f"Removed {conn.label}", commit=False, connection=conn.label)
         await workspace.session.commit()
         workspace.forget_connection(connection_id)
         return Ok()
@@ -285,6 +295,7 @@ class OAuthController(Controller):
             },
         )
         conn = await workspace.session.get(Connection, replace) if replace else None
+        action = "connection.token" if conn is not None else "connection.add"
         if conn is None:
             existing = await workspace.connections()
             conn = Connection(kind="oauth", label=label or ("Cloudflare" if not existing else "Cloudflare sign-in"))
@@ -295,6 +306,8 @@ class OAuthController(Controller):
         conn.refresh_token = tokens.refresh_token
         conn.expires_at = expiry(tokens.expires_in)
         conn.status, conn.error = "ok", ""
+        detail = f"Signed in with Cloudflare as {conn.label}"
+        await workspace.log("", action, detail, commit=False, connection=conn.label)
         await workspace.session.commit()
         workspace.forget_connection(conn.id)
         return Redirect(f"{settings.origin}/")

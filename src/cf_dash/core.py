@@ -184,6 +184,7 @@ class Workspace:
         self.hub = hub
         self.session = session
         self.source: Source = source
+        self._owners: dict[str, tuple[str, str]] = {}
 
     # ----- connections -----
 
@@ -435,10 +436,36 @@ class Workspace:
 
     # ----- activity -----
 
-    async def log(self, zone: str, action: str, detail: str, *, commit: bool = True) -> None:
-        self.session.add(Change(zone=zone, action=action, detail=detail[:2000], source=self.source))
+    async def log(
+        self, zone: str, action: str, detail: str, *, commit: bool = True, connection: str | None = None
+    ) -> None:
+        """Add a row to the audit log. `zone` is a zone name, or "" for app-level changes."""
+        zone_id, label = await self._whose(zone) if zone else ("", "")
+        self.session.add(
+            Change(
+                zone=zone,
+                action=action,
+                detail=detail[:2000],
+                source=self.source,
+                zone_id=zone_id,
+                connection=(connection if connection is not None else label)[:100],
+            )
+        )
         if commit:
             await self.session.commit()
+
+    async def _whose(self, zone: str) -> tuple[str, str]:
+        """(zone id, connection label) for a zone name, remembered for this request."""
+        if zone not in self._owners:
+            row = (
+                await self.session.execute(
+                    select(ZoneLink.zone_id, Connection.label)
+                    .join(Connection, Connection.id == ZoneLink.connection_id)
+                    .where(ZoneLink.name == zone)
+                )
+            ).first()
+            self._owners[zone] = (row[0], row[1]) if row else ("", "")
+        return self._owners[zone]
 
 
 # ---------- schema ----------
@@ -450,7 +477,22 @@ _COLUMNS: list[tuple[str, str, str, str | None]] = [
     ("connection", "error", "varchar(500) NOT NULL DEFAULT ''", None),
     ("connection", "checked_at", "timestamp with time zone", None),
     ("change", "source", "varchar(10) NOT NULL DEFAULT 'web'", None),
+    (
+        "change",
+        "zone_id",
+        "varchar(32) NOT NULL DEFAULT ''",
+        "UPDATE change c SET zone_id = l.zone_id FROM zone_link l WHERE c.zone = l.name",
+    ),
+    (
+        "change",
+        "connection",
+        "varchar(100) NOT NULL DEFAULT ''",
+        "UPDATE change c SET connection = n.label FROM zone_link l JOIN connection n ON n.id = l.connection_id"
+        " WHERE c.zone_id = l.zone_id AND c.zone_id <> ''",
+    ),
 ]
+# Indexes on columns that existed before the model declared them.
+_INDEXES = ["CREATE INDEX IF NOT EXISTS ix_change_action ON change (action)"]
 
 
 async def _migrate(conn: AsyncConnection) -> None:
@@ -464,6 +506,8 @@ async def _migrate(conn: AsyncConnection) -> None:
             await conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {ddl}'))
             if backfill:
                 await conn.execute(text(backfill))
+    for ddl in _INDEXES:
+        await conn.execute(text(ddl))
 
 
 async def prepare_database(engine: AsyncEngine) -> None:
