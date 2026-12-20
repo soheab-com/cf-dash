@@ -1,3 +1,5 @@
+import { createSpring, rubberBanded, velocityOf } from "./motion.js";
+
 // Domains: a phone-first Cloudflare DNS and settings manager.
 const $ = (s, el = document) => el.querySelector(s);
 const view = $("#view");
@@ -344,6 +346,7 @@ async function quickActions(z, onDone) {
     ["pause", ICONS.cloud, z.paused ? "Resume Cloudflare" : "Pause Cloudflare",
       z.paused ? "Proxy, cache and protection come back." : "Traffic goes straight to your server. Its IP becomes visible.",
       z.paused ? `Resume Cloudflare for ${z.name}?` : `Pause Cloudflare for ${z.name}? Your server's IP becomes visible.`],
+    ["audit", ICONS.log, "Audit log", "Every change made to this domain through cf-dash", null],
   ];
   box.innerHTML = `<ul class="card list quick-actions">${actions.map(([key, icon, label, help]) => `
     <li><button class="row" data-qa="${key}" aria-describedby="qa-${key}">
@@ -360,6 +363,7 @@ async function quickActions(z, onDone) {
     try {
       switch (key) {
         case "pin": closeSheet(); await setPinned(z, !z.pinned); break;
+        case "audit": closeSheet(); go(`#/audit?zone=${encodeURIComponent(z.name)}`); return;
         case "purge": await api(`zones/${z.id}/purge`, { method: "POST", body: { everything: true } }); toast("Cache purged"); closeSheet(); break;
         case "uam": if (await saveSetting(z, "security_level", ua ? "medium" : "under_attack")) closeSheet(); break;
         case "dev": if (await saveSetting(z, "development_mode", dev ? "off" : "on")) closeSheet(); break;
@@ -2355,6 +2359,7 @@ function openSheet(html) {
   setBackgroundInert(true);
   sheet.hidden = backdrop.hidden = false;
   sheet.scrollTop = 0;
+  placeSheet();
   sheet.tabIndex = -1;
   sheet.focus({ preventScroll: true });
   const open = () => {
@@ -2378,7 +2383,7 @@ function setBackgroundInert(on) {
   }
 }
 
-function closeSheet() {
+function closeSheet(dragged = false) {
   if (sheet.hidden) return;
   cancelAnimationFrame(sheetFrame);
   clearTimeout(sheetTimer);
@@ -2391,8 +2396,12 @@ function closeSheet() {
   const after = onSheetClose;
   onSheetClose = null;
   after?.();
-  const hide = () => { sheet.hidden = backdrop.hidden = true; };
-  if (reducedMotion.matches) hide();
+  const hide = () => {
+    sheet.hidden = backdrop.hidden = true;
+    sheetY.set(0);
+    backdrop.style.opacity = "";
+  };
+  if (reducedMotion.matches || dragged === true) hide();
   else sheetTimer = setTimeout(hide, 320);
 }
 backdrop.onclick = closeSheet;
@@ -2403,28 +2412,147 @@ addEventListener("keydown", e => {
 });
 $("#skip").onclick = () => { view.focus(); view.scrollIntoView(); };
 
-// Drag only the handle so scrolling a long editor never moves the entire sheet.
-let drag;
-function resetDrag() {
-  drag = null;
-  sheet.style.transition = "";
-  sheet.style.translate = "";
+// ---------- sheet gestures ----------
+// Tall sheets open at a medium height, easier to reach one-handed. Swipe the content up to
+// expand, down to collapse, and down again to close; short sheets close on a swipe down.
+// Content scrolls as usual once expanded: the sheet only takes a swipe when the content is at
+// its top, or while the sheet is collapsed. Wide screens show a centered dialog instead.
+const wideScreen = matchMedia("(min-width: 700px)");
+const MEDIUM_SHARE = 0.6;  // how much of the screen a collapsed sheet covers
+let sheetDetent = "full";  // "medium" | "full"
+let gesture = null;
+const sheetY = createSpring(0, (y) => {
+  sheet.style.translate = Math.abs(y) < 0.5 ? "" : `0 ${y}px`;
+  // Fade the backdrop as the sheet is pulled below its lowest resting point.
+  const lowest = mediumOffset(), h = sheet.offsetHeight;
+  const gone = h > lowest ? Math.min(1, Math.max(0, (y - lowest) / (h - lowest))) : 0;
+  backdrop.style.opacity = gone ? String(1 - gone) : "";
+}, { response: 0.42, dampingRatio: 1 });
+
+function mediumOffset() {
+  if (wideScreen.matches) return 0;
+  const hidden = sheet.offsetHeight - innerHeight * MEDIUM_SHARE;
+  return hidden > 80 ? hidden : 0;  // not worth a collapsed state for a few pixels
 }
-sheet.addEventListener("pointerdown", e => {
-  if (!e.target.closest(".grab") || !e.isPrimary || e.button !== 0) return;
+function setDetent(detent) {
+  sheetDetent = detent;
+  sheet.dataset.detent = detent;
+}
+function placeSheet() {
+  sheetY.stop();
+  setDetent(mediumOffset() ? "medium" : "full");
+  sheetY.set(sheetDetent === "medium" ? mediumOffset() : 0);
+}
+function expandSheet() {
+  if (sheetDetent !== "medium") return;
+  setDetent("full");
+  sheetY.to(0);
+}
+function resetDrag() {
+  gesture = null;
+  sheetY.stop();
+}
+
+// Keep a collapsed sheet's visible height when its content changes (loading → loaded).
+new ResizeObserver(() => {
+  if (sheet.hidden || gesture) return;
+  if (sheetDetent !== "medium") return;
+  const offset = mediumOffset();
+  if (!offset) setDetent("full");
+  sheetY.to(offset);
+}).observe(sheet);
+wideScreen.addEventListener("change", () => { if (!sheet.hidden) placeSheet(); });
+
+// Keyboard and screen reader users reach everything: focus inside a collapsed sheet expands it
+// when the focused control is a text field or sits below the visible part.
+sheet.addEventListener("focusin", (e) => {
+  if (sheetDetent !== "medium" || e.target === sheet) return;
+  if (e.target.matches("input, textarea, select") || e.target.getBoundingClientRect().bottom > innerHeight - 8) expandSheet();
+});
+
+function innerScroller(target, dy) {
+  for (let el = target; el && el !== sheet; el = el.parentElement) {
+    if (el.matches?.('input[type="range"]')) return true;
+    if (el.scrollHeight <= el.clientHeight + 1) continue;
+    const overflow = getComputedStyle(el).overflowY;
+    if (overflow !== "auto" && overflow !== "scroll" && el.tagName !== "TEXTAREA") continue;
+    if (dy < 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0) return true;
+  }
+  return false;
+}
+function wantsDrag(dy, dx, target) {
+  if (Math.abs(dx) > Math.abs(dy) || innerScroller(target, dy)) return false;
+  // Up: expand a collapsed sheet, or rubber-band one whose content has nothing to scroll.
+  if (dy < 0) return sheetDetent === "medium" || sheet.scrollHeight <= sheet.clientHeight + 1;
+  return sheet.scrollTop <= 0;
+}
+function dragTo(y) {
+  const raw = gesture.base + (y - gesture.start);
+  sheetY.set(rubberBanded(raw, 0, Infinity, sheet.offsetHeight));  // past fully open, it gives
+  gesture.samples.push({ y, t: performance.now() });
+  if (gesture.samples.length > 8) gesture.samples.shift();
+}
+function release() {
+  const velocity = velocityOf(gesture.samples);
+  gesture = null;
+  const y = sheetY.value, h = sheet.offsetHeight, medium = mediumOffset();
+  const projected = y + velocity * 0.2;  // where the flick would carry it
+  const stops = [0, ...(medium ? [medium] : []), h];
+  const target = stops.reduce((best, stop) => Math.abs(stop - projected) < Math.abs(best - projected) ? stop : best);
+  if (target === h) {
+    sheetY.to(h + 24, velocity, () => closeSheet(true));
+    return;
+  }
+  setDetent(target === 0 ? "full" : "medium");
+  sheetY.to(target, velocity);
+}
+
+sheet.addEventListener("touchstart", (e) => {
+  if (wideScreen.matches || e.touches.length !== 1 || !sheet.classList.contains("open")) { gesture = null; return; }
+  const t = e.touches[0];
+  const onHandle = !!e.target.closest(".grab");
+  gesture = { x: t.clientX, start: t.clientY, base: sheetY.value, mode: onHandle ? "drag" : null, samples: [], target: e.target };
+  if (onHandle) sheetY.stop();
+}, { passive: true });
+sheet.addEventListener("touchmove", (e) => {
+  if (!gesture || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  if (!gesture.mode) {
+    const dy = t.clientY - gesture.start, dx = t.clientX - gesture.x;
+    if (Math.abs(dy) < 6 && Math.abs(dx) < 6) return;
+    gesture.mode = e.cancelable && wantsDrag(dy, dx, gesture.target) ? "drag" : "scroll";
+    if (gesture.mode === "drag") {
+      sheetY.stop();
+      gesture.start = t.clientY;
+      gesture.base = sheetY.value;
+    }
+  }
+  if (gesture.mode !== "drag") return;
+  if (e.cancelable) e.preventDefault();
+  dragTo(t.clientY);
+}, { passive: false });
+const endTouch = () => {
+  if (gesture?.mode === "drag") release();
+  gesture = null;
+};
+sheet.addEventListener("touchend", endTouch);
+sheet.addEventListener("touchcancel", endTouch);
+
+// Mouse and pen: drag by the handle.
+sheet.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "touch" || wideScreen.matches || !e.target.closest(".grab") || !e.isPrimary || e.button !== 0) return;
   sheet.setPointerCapture(e.pointerId);
-  drag = { id: e.pointerId, start: e.clientY };
-  sheet.style.transition = "none";
+  sheetY.stop();
+  gesture = { id: e.pointerId, start: e.clientY, base: sheetY.value, mode: "drag", samples: [] };
 });
-sheet.addEventListener("pointermove", e => {
-  if (drag?.id === e.pointerId) sheet.style.translate = `0 ${Math.max(0, e.clientY - drag.start)}px`;
+sheet.addEventListener("pointermove", (e) => {
+  if (gesture?.id === e.pointerId) dragTo(e.clientY);
 });
-sheet.addEventListener("pointerup", e => {
-  if (drag?.id !== e.pointerId) return;
-  if (e.clientY - drag.start > Math.min(110, sheet.offsetHeight * .3)) closeSheet();
-  else resetDrag();
-});
-sheet.addEventListener("lostpointercapture", resetDrag);
+const endPointer = (e) => {
+  if (gesture?.id === e.pointerId) release();
+};
+sheet.addEventListener("pointerup", endPointer);
+sheet.addEventListener("lostpointercapture", endPointer);
 
 let toastTimer, toastHide;
 // Screen reader announcements. Errors interrupt; everything else waits its turn.

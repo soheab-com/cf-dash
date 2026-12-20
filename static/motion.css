@@ -46,7 +46,7 @@
 .cloud[aria-busy=true] { visibility: visible; opacity: 1; }
 .cloud[aria-busy=true] svg { display: none; }
 .sheet, .sheet-backdrop { transition-duration: .3s; }
-.sheet { transition-property: transform, translate, opacity; transition-timing-function: var(--enter); }
+.sheet { transition-property: transform, opacity; transition-timing-function: var(--enter); }  /* translate is driven by a spring in app.js */
 .sheet:focus { outline: none; }
 #sheet .grab {
   width: 100%; height: 30px; margin: -6px 0 2px; border-radius: 0; background: none;

@@ -550,3 +550,5 @@ button.row:active { background: var(--chip); }
   svg { forced-color-adjust: auto; }
 }
 #view:focus { outline: none; }
+/* A collapsed sheet doesn't scroll: swiping up expands it first, as on iOS. */
+.sheet[data-detent="medium"] { overflow-y: hidden; }
