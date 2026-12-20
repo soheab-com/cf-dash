@@ -530,8 +530,8 @@ button.row:active { background: var(--chip); }
 .list :is(button, a):focus-visible, .zone:focus-visible { outline-offset: -3px; border-radius: 12px; }
 .switch:has(input:focus-visible) span { outline: 2px solid var(--blue); outline-offset: 2px; }
 
-.skip-link { position: fixed; left: 12px; top: calc(var(--safe-t) + 8px); z-index: 100; padding: 10px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font-weight: 600; text-decoration: none; transform: translateY(-200%); }
-.skip-link:focus { transform: none; }
+.skip-link { position: fixed; left: 12px; top: calc(var(--safe-t) + 8px); z-index: 100; padding: 10px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font-weight: 600; text-decoration: none; transform: translateY(calc(-100% - var(--safe-t) - 40px)); opacity: 0; pointer-events: none; }
+.skip-link:focus { transform: none; opacity: 1; pointer-events: auto; }
 
 .sheet-close { position: absolute; top: 8px; right: 10px; width: 44px; height: 44px; color: var(--muted); }
 .sheet-close svg { width: 20px; height: 20px; }
