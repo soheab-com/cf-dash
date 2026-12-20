@@ -28,6 +28,7 @@ from .cloudflare import (
     DnsRecord,
     NotConnected,
     RateLimiter,
+    StatusHistory,
     StatusSummary,
     Zone,
 )
@@ -161,6 +162,7 @@ class Hub:
     searches: Cached[str, SearchResult] = field(default_factory=lambda: Cached[str, SearchResult](15, 256))
     names: dict[str, str] = field(default_factory=dict[str, str])
     status: Cached[str, StatusSummary] = field(default_factory=lambda: Cached[str, StatusSummary](120, 4))
+    status_history: Cached[str, StatusHistory] = field(default_factory=lambda: Cached[str, StatusHistory](300, 4))
     # Registry facts barely change; six hours keeps RDAP servers happy.
     registrations: Cached[str, Registration] = field(default_factory=lambda: Cached[str, Registration](6 * 3600, 256))
     # Extra security event fields Cloudflare accepted last time, so later queries skip the probing.

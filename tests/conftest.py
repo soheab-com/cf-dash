@@ -110,17 +110,68 @@ class FakeCloudflare:
         self.access_rules = {ZONE: [], ZONE2: []}
         self.status_calls = 0
         self.status: dict | None = {
-            "page": {"id": "p", "name": "Cloudflare"},
+            "page": {"id": "p", "name": "Cloudflare", "updated_at": "2026-12-20T10:00:00Z"},
             "status": {"indicator": "minor", "description": "Minor Service Outage"},
-            "components": [],
+            "components": [
+                {"id": "g1", "name": "Europe", "status": "partial_outage", "group": True, "position": 2},
+                {
+                    "id": "c1",
+                    "name": "Amsterdam, Netherlands - (AMS)",
+                    "status": "partial_outage",
+                    "group_id": "g1",
+                    "position": 1,
+                },
+                {
+                    "id": "c2",
+                    "name": "Berlin, Germany - (TXL)",
+                    "status": "operational",
+                    "group_id": "g1",
+                    "position": 2,
+                },
+                {"id": "c3", "name": "API", "status": "operational", "position": 1, "description": "The v4 API"},
+                {"id": "g2", "name": "Empty group", "status": "operational", "group": True, "position": 3},
+            ],
             "incidents": [
                 {
+                    "id": "i1",
                     "name": "Delays in Amsterdam",
                     "status": "investigating",
                     "impact": "minor",
                     "shortlink": "https://stspg.io/x",
+                    "created_at": "2026-12-20T09:00:00Z",
+                    "incident_updates": [
+                        {"status": "investigating", "body": "Looking into it.", "created_at": "2026-12-20T09:00:00Z"}
+                    ],
+                    "components": [{"name": "Amsterdam, Netherlands - (AMS)"}],
                 },
                 {"name": "Old thing", "status": "resolved", "impact": "none", "shortlink": ""},
+            ],
+            "scheduled_maintenances": [
+                {
+                    "id": "m1",
+                    "name": "LHR maintenance",
+                    "status": "scheduled",
+                    "impact": "maintenance",
+                    "scheduled_for": "2026-12-22T02:00:00Z",
+                    "scheduled_until": "2026-12-22T06:00:00Z",
+                },
+                {"id": "m0", "name": "Done work", "status": "completed", "impact": "maintenance"},
+            ],
+        }
+        self.status_history: dict | None = {
+            "page": {"id": "p"},
+            "incidents": [
+                {"id": "i1", "name": "Delays in Amsterdam", "status": "investigating", "impact": "minor"},
+                {
+                    "id": "i0",
+                    "name": "Slow dashboard",
+                    "status": "resolved",
+                    "impact": "minor",
+                    "resolved_at": "2026-12-18T12:00:00Z",
+                    "incident_updates": [
+                        {"status": "resolved", "body": "Fixed.", "created_at": "2026-12-18T12:00:00Z"}
+                    ],
+                },
             ],
         }
         self.fight_mode = {ZONE: False, ZONE2: False}
@@ -172,6 +223,10 @@ class FakeCloudflare:
             return httpx.Response(200, json=self.rdap[request.url.path.removeprefix("/domain/")])
         if request.url.host == "www.cloudflarestatus.com":
             self.status_calls += 1
+            if request.url.path.endswith("/incidents.json"):
+                if self.status_history is None:
+                    return httpx.Response(503, text="down")
+                return httpx.Response(200, json=self.status_history)
             if self.status is None:
                 return httpx.Response(503, text="down")
             return httpx.Response(200, json=self.status)

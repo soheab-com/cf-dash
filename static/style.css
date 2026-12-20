@@ -590,3 +590,41 @@ ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .id-copy .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .id-copy .btn { flex: none; }
 :root[data-big-text] .home-actions { grid-template-columns: 1fr; }
+
+/* Cloudflare status: header button and page */
+.cf-status-btn { position: relative; color: var(--text); }
+.cf-status-btn svg { width: 22px; height: 22px; }
+.cf-status-btn .status-dot { position: absolute; right: 7px; bottom: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 2px var(--bg); }
+.cf-status-btn.good .status-dot, .dot.good { background: #22a559; }
+.cf-status-btn.warn .status-dot, .dot.warn { background: #f59e0b; }
+.cf-status-btn.bad .status-dot, .dot.bad { background: #e5484d; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--muted); }
+.status-hero { display: flex; align-items: center; gap: 16px; padding: 18px; }
+.status-hero h2 { margin: 0; font-size: 1.25rem; }
+.status-hero p { margin: 2px 0 0; color: var(--muted); font-size: 0.875rem; }
+.big-dot { width: 18px; height: 18px; border-radius: 50%; flex: none; background: var(--muted); box-shadow: 0 0 0 6px color-mix(in srgb, currentColor 0%, var(--chip)); }
+.status-hero.good .big-dot { background: #22a559; }
+.status-hero.warn .big-dot { background: #f59e0b; }
+.status-hero.bad .big-dot { background: #e5484d; }
+.incidents > li + li, .comp-groups > li + li { border-top: 1px solid var(--line); }
+.incident summary, .comp-group summary { display: flex; align-items: center; gap: 12px; padding: 14px 16px; cursor: pointer; list-style: none; }
+.incident summary::-webkit-details-marker, .comp-group summary::-webkit-details-marker { display: none; }
+.inc-title { display: grid; gap: 4px; min-width: 0; }
+.inc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 0.8125rem; }
+.inc-body { padding: 0 16px 14px; display: grid; gap: 10px; justify-items: start; }
+.affected { margin: 0; font-size: 0.8125rem; }
+.affected span { color: var(--muted); }
+.timeline { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: grid; gap: 10px; }
+.timeline p { margin: 2px 0 0; font-size: 0.875rem; white-space: pre-line; overflow-wrap: anywhere; }
+.tl-head { font-size: 0.8125rem; }
+.tl-head time { color: var(--muted); margin-left: 4px; }
+.comp-group summary .label { flex: 1; min-width: 0; }
+.comp-group summary .chev { transition: transform .2s; }
+.comp-group[open] summary .chev { transform: rotate(90deg); }
+.comp-group .label b, .comp-list .label b { display: block; font-weight: 600; }
+.comp-group .label span, .comp-list .label span { display: block; color: var(--muted); font-size: 0.8125rem; }
+.comp-list { list-style: none; margin: 0; padding: 0 16px 10px 38px; }
+.comp-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 0.875rem; }
+.comp-list .label { flex: 1; min-width: 0; }
+.comp-state { flex: none; font-size: 0.8125rem; color: var(--muted); }
+.comp-state.bad { color: var(--bad); font-weight: 600; }

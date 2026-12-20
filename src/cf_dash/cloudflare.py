@@ -749,8 +749,9 @@ async def exchange_code(
 
 
 # Cloudflare's own status page (Atlassian Statuspage). Public, no token.
-STATUS_URL = "https://www.cloudflarestatus.com/api/v2/summary.json"
 STATUS_PAGE = "https://www.cloudflarestatus.com"
+STATUS_URL = f"{STATUS_PAGE}/api/v2/summary.json"
+STATUS_HISTORY_URL = f"{STATUS_PAGE}/api/v2/incidents.json"
 
 
 class StatusIndicator(msgspec.Struct):
@@ -758,16 +759,55 @@ class StatusIndicator(msgspec.Struct):
     description: str
 
 
+class StatusUpdate(msgspec.Struct, kw_only=True):
+    status: str
+    body: str = ""
+    created_at: str | None = None
+
+
+class StatusAffected(msgspec.Struct, kw_only=True):
+    name: str
+
+
 class StatusIncident(msgspec.Struct, kw_only=True):
+    id: str = ""
     name: str
     status: str
     impact: str = "none"
     shortlink: str = ""
+    created_at: str | None = None
+    updated_at: str | None = None
+    resolved_at: str | None = None
+    scheduled_for: str | None = None
+    scheduled_until: str | None = None
+    incident_updates: list[StatusUpdate] = msgspec.field(default_factory=list[StatusUpdate])
+    components: list[StatusAffected] = msgspec.field(default_factory=list[StatusAffected])
+
+
+class StatusComponent(msgspec.Struct, kw_only=True):
+    id: str
+    name: str
+    # operational | degraded_performance | partial_outage | major_outage | under_maintenance
+    status: str
+    group: bool = False
+    group_id: str | None = None
+    position: int = 0
+    description: str | None = None
+
+
+class StatusPageInfo(msgspec.Struct, kw_only=True):
     updated_at: str | None = None
 
 
 class StatusSummary(msgspec.Struct, kw_only=True):
     status: StatusIndicator
+    page: StatusPageInfo = msgspec.field(default_factory=StatusPageInfo)
+    incidents: list[StatusIncident] = msgspec.field(default_factory=list[StatusIncident])
+    components: list[StatusComponent] = msgspec.field(default_factory=list[StatusComponent])
+    scheduled_maintenances: list[StatusIncident] = msgspec.field(default_factory=list[StatusIncident])
+
+
+class StatusHistory(msgspec.Struct, kw_only=True):
     incidents: list[StatusIncident] = msgspec.field(default_factory=list[StatusIncident])
 
 
@@ -777,6 +817,14 @@ async def cloudflare_status(http: httpx.AsyncClient) -> StatusSummary:
     if resp.is_error:
         raise CloudflareError(resp.status_code, f"cloudflarestatus.com answered {resp.status_code}")
     return msgspec.json.decode(resp.content, type=StatusSummary)
+
+
+async def cloudflare_status_history(http: httpx.AsyncClient) -> StatusHistory:
+    """The last 50 incidents, resolved ones included."""
+    resp = await http.get(STATUS_HISTORY_URL, timeout=10)
+    if resp.is_error:
+        raise CloudflareError(resp.status_code, f"cloudflarestatus.com answered {resp.status_code}")
+    return msgspec.json.decode(resp.content, type=StatusHistory)
 
 
 TokenKind = Literal["token", "oauth"]

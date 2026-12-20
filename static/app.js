@@ -166,6 +166,7 @@ async function render(refresh = false) {
     if (!view.hasChildNodes()) show();
     else placeholderTimer = setTimeout(show, 110);
   }
+  $("#cf-status-btn").hidden = true;
   try {
     if (state.connection == null) state.connection = await api("connection");
     if (signal.aborted) return;
@@ -174,6 +175,7 @@ async function render(refresh = false) {
     else if (route.startsWith("#/tools")) await renderTools(route.split("/")[2]);
     else if (route === "#/tunnels") await renderTunnels(refresh);
     else if (route.startsWith("#/audit")) await renderAudit();
+    else if (route === "#/status") await renderStatus();
     else if (page === "zone" && zoneId) await renderZone(zoneId, section, keep);
     else await renderZones(refresh);
     if (signal.aborted) return;
@@ -294,20 +296,124 @@ function zoneRow(z) {
 
 const CF_STATUS = { none: "good", minor: "warn", maintenance: "warn", major: "bad", critical: "bad", unknown: "" };
 
-async function loadCfStatus(el) {
+const STATUS_WORDS = {
+  operational: ["good", "Operational"], under_maintenance: ["warn", "Maintenance"], degraded_performance: ["warn", "Degraded"],
+  partial_outage: ["bad", "Partial outage"], major_outage: ["bad", "Major outage"],
+};
+const IMPACT = { none: ["", "No impact"], minor: ["warn", "Minor"], major: ["bad", "Major"], critical: ["bad", "Critical"], maintenance: ["warn", "Maintenance"] };
+const PHASE = {
+  investigating: "Investigating", identified: "Identified", monitoring: "Monitoring", resolved: "Resolved", postmortem: "Postmortem",
+  scheduled: "Scheduled", in_progress: "In progress", verifying: "Verifying", completed: "Completed",
+};
+
+async function cfStatusSummary() {
   if (!state.cfStatus || Date.now() - state.cfStatus.at > 120000) {
-    try {
-      state.cfStatus = { at: Date.now(), data: await api("cloudflare-status") };
-    } catch { return; }
+    state.cfStatus = { at: Date.now(), data: await api("cloudflare-status") };
   }
-  if (!el.isConnected) return;
-  const { indicator, description, incidents, url } = state.cfStatus.data;
-  const first = incidents[0];
-  el.innerHTML = `<a class="cf-status ${CF_STATUS[indicator] ?? ""}" href="${esc(first?.shortlink || url)}" target="_blank" rel="noopener">
-    <span class="dot" aria-hidden="true"></span>
-    <span class="text"><span class="visually-hidden">Cloudflare status: </span>${esc(first ? first.name : description)}${incidents.length > 1 ? ` <small>+${incidents.length - 1} more</small>` : ""}</span>
-    ${ICONS.ext}<span class="visually-hidden"> (opens cloudflarestatus.com in a new tab)</span></a>`;
-  el.hidden = false;
+  return state.cfStatus.data;
+}
+
+const when = (iso) => iso ? `<time datetime="${esc(iso)}" title="${esc(new Date(iso).toLocaleString())}">${esc(timeAgo(iso))}</time>` : "";
+const span = (from, to) => {
+  if (!from) return "";
+  const opts = { dateStyle: "medium", timeStyle: "short" };
+  const a = new Date(from), b = to && new Date(to);
+  const sameDay = b && a.toDateString() === b.toDateString();
+  return esc(a.toLocaleString(undefined, opts)) + (b ? ` – ${esc(sameDay ? b.toLocaleTimeString(undefined, { timeStyle: "short" }) : b.toLocaleString(undefined, opts))}` : "");
+};
+
+function incidentCard(i, { open = true, maintenance = false } = {}) {
+  const [tone, impact] = IMPACT[i.impact] || ["", i.impact];
+  const updates = i.incident_updates || [];
+  const affected = (i.components || []).map((c) => c.name);
+  const timeline = updates.length ? `<ol class="timeline">${updates.map((u) => `<li>
+      <div class="tl-head"><b>${esc(PHASE[u.status] || u.status)}</b> ${when(u.created_at)}</div>
+      ${u.body ? `<p>${esc(u.body)}</p>` : ""}</li>`).join("")}</ol>` : "";
+  const affectedList = affected.length ? `<p class="affected"><span>Affects</span> ${affected.length > 6
+    ? `${affected.slice(0, 5).map(esc).join(", ")} and ${affected.length - 5} more` : affected.map(esc).join(", ")}</p>` : "";
+  const head = `<span class="inc-title"><b>${esc(i.name)}</b>
+      <span class="inc-meta"><span class="badge ${tone}">${esc(maintenance ? PHASE[i.status] || i.status : impact)}</span>
+      ${maintenance ? span(i.scheduled_for, i.scheduled_until) : `${esc(PHASE[i.status] || i.status)} · ${when(i.resolved_at || i.updated_at || i.created_at)}`}</span></span>`;
+  const link = i.shortlink ? `<a class="btn small" href="${esc(i.shortlink)}" target="_blank" rel="noopener">${ICONS.ext} Details<span class="visually-hidden"> on cloudflarestatus.com (opens in a new tab)</span></a>` : "";
+  return `<li><details class="incident" ${open ? "open" : ""}><summary>${head}</summary>
+    <div class="inc-body">${affectedList}${timeline}${link}</div></details></li>`;
+}
+
+async function renderStatus() {
+  setHeader("Cloudflare status", "From cloudflarestatus.com", true);
+  hideTabs();
+  $("#refresh").hidden = false;
+  const d = await api("cloudflare-status/details");
+  state.cfStatus = { at: Date.now(), data: { indicator: d.indicator, description: d.description, incidents: d.incidents, url: d.url } };
+  const tone = CF_STATUS[d.indicator] ?? "";
+  const affected = d.groups.flatMap((g) => g.components).filter((c) => c.status !== "operational").length;
+  const total = d.groups.reduce((n, g) => n + g.components.length, 0);
+  const groupHtml = (g) => {
+    const down = g.components.filter((c) => c.status !== "operational");
+    const [gt, gw] = STATUS_WORDS[g.status] || ["", g.status];
+    return `<li><details class="comp-group" data-group="${esc(g.name.toLowerCase())}">
+      <summary><span class="dot ${gt}" aria-hidden="true"></span><span class="label"><b>${esc(g.name)}</b>
+        <span>${down.length ? `${down.length} of ${g.components.length} with issues` : `${g.components.length} operational`}</span></span>
+        <span class="visually-hidden">${esc(gw)}</span>${ICONS.chev}</summary>
+      <ul class="comp-list">${g.components.map((c) => {
+        const [ct, cw] = STATUS_WORDS[c.status] || ["", c.status];
+        return `<li data-name="${esc(c.name.toLowerCase())}"><span class="dot ${ct}" aria-hidden="true"></span>
+          <span class="label"><b>${esc(c.name)}</b>${c.description ? `<span>${esc(c.description)}</span>` : ""}</span>
+          <span class="comp-state ${ct}">${esc(cw)}</span></li>`;
+      }).join("")}</ul></details></li>`;
+  };
+  view.innerHTML = `
+    <section class="card status-hero ${tone}" aria-labelledby="status-now">
+      <span class="big-dot" aria-hidden="true"></span>
+      <div><h2 id="status-now">${esc(d.description)}</h2>
+      <p>${d.updated_at ? `Updated ${when(d.updated_at)} · ` : ""}${total ? (affected ? `${affected} of ${total} components with issues` : `All ${total} components operational`) : ""}</p></div>
+    </section>
+    ${d.incidents.length ? `<h2 class="section-title">Active incidents</h2>
+      <ul class="card list incidents">${d.incidents.map((i) => incidentCard(i)).join("")}</ul>` : ""}
+    ${d.maintenances.length ? `<h2 class="section-title">Scheduled maintenance</h2>
+      <ul class="card list incidents">${d.maintenances.map((m) => incidentCard(m, { open: m.status === "in_progress", maintenance: true })).join("")}</ul>` : ""}
+    ${d.groups.length ? `<h2 class="section-title" id="comp-title">Components</h2>
+      <label class="search">${ICONS.search}<span class="visually-hidden">Search components, for example a city or data center code</span>
+        <input id="cq" type="search" placeholder="Search a city, data center or service" autocomplete="off"></label>
+      <p class="hint" id="comp-status" role="status"></p>
+      <ul class="card list comp-groups" aria-labelledby="comp-title">${d.groups.map(groupHtml).join("")}</ul>` : ""}
+    <h2 class="section-title">Past incidents</h2>
+    ${d.history.length ? `<ul class="card list incidents">${d.history.map((i) => incidentCard(i, { open: false })).join("")}</ul>`
+      : `<div class="card empty">${d.history_available ? "No recent incidents." : "Couldn't load past incidents."}</div>`}
+    <a class="btn block see-all" href="${esc(d.url)}" target="_blank" rel="noopener">${ICONS.ext} Open cloudflarestatus.com<span class="visually-hidden"> (opens in a new tab)</span></a>`;
+  const q = $("#cq");
+  if (!q) return;
+  q.oninput = () => {
+    const term = q.value.trim().toLowerCase();
+    let hits = 0;
+    for (const g of view.querySelectorAll(".comp-group")) {
+      const groupHit = term && g.dataset.group.includes(term);
+      let n = 0;
+      for (const li of g.querySelectorAll(".comp-list li")) {
+        const show = !term || groupHit || li.dataset.name.includes(term);
+        li.hidden = !show;
+        if (show) n++;
+      }
+      g.parentElement.hidden = term && !n;
+      g.open = Boolean(term && n && n <= 25);
+      hits += n;
+    }
+    $("#comp-status").textContent = term ? `${hits} component${hits === 1 ? "" : "s"} match` : "";
+  };
+}
+
+// The header's cloud button: a dot shows the overall state, and it opens the in-app status page.
+async function loadCfStatus() {
+  const btn = $("#cf-status-btn");
+  let data;
+  try { data = await cfStatusSummary(); } catch { return; }
+  if (!location.hash.match(/^(#\/?)?$/)) return;
+  const { indicator, description, incidents } = data;
+  btn.className = `icon-btn cf-status-btn ${CF_STATUS[indicator] ?? ""}`;
+  const extra = incidents.length ? `, ${incidents.length} open incident${incidents.length > 1 ? "s" : ""}` : "";
+  btn.setAttribute("aria-label", `Cloudflare status: ${description}${extra}`);
+  btn.title = `Cloudflare: ${description}`;
+  btn.hidden = false;
 }
 
 // ---------- per-zone quick actions ----------
@@ -396,7 +502,6 @@ async function renderZones(refresh = false) {
   const conns = state.connection.connections;
   if (!conns.some(c => String(c.id) === state.zoneConn)) state.zoneConn = "all";
   view.innerHTML = `
-    <div id="cf-status" hidden></div>
     <label class="search">${ICONS.search}<span class="visually-hidden">Search domains</span><input id="zq" type="search" placeholder="Search domains" autocomplete="off"></label>
     ${n > 1 ? `<div class="chips" id="zc" role="group" aria-label="Show domains from">
       <button class="chip" data-c="all" aria-pressed="${state.zoneConn === "all"}">All</button>
@@ -491,7 +596,7 @@ async function renderZones(refresh = false) {
   };
   $("#settings-btn").onclick = () => openSettings("connection");
   draw();
-  loadCfStatus($("#cf-status"));
+  loadCfStatus();
 }
 
 function statusBadge(z) {

@@ -200,6 +200,11 @@
       sync();
     };
     picker.onchange = save;
+    picker.onclick = () => {
+      root.dataset.color = "custom";
+      sync();
+      save();
+    };
     sizeInput.oninput = () => {
       size = sizeInput.valueAsNumber;
       applyText();

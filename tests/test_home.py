@@ -62,3 +62,39 @@ async def test_cloudflare_status_unreachable(client):
     body = (await client.get("/api/cloudflare-status")).json()
     assert body["indicator"] == "unknown"
     assert body["incidents"] == []
+
+
+async def test_cloudflare_status_details(client):
+    body = (await client.get("/api/cloudflare-status/details")).json()
+    assert body["updated_at"] == "2026-12-20T10:00:00Z"
+    assert [i["name"] for i in body["incidents"]] == ["Delays in Amsterdam"]
+    assert body["incidents"][0]["incident_updates"][0]["body"] == "Looking into it."
+    assert body["incidents"][0]["components"] == [{"name": "Amsterdam, Netherlands - (AMS)"}]
+    assert [m["name"] for m in body["maintenances"]] == ["LHR maintenance"]
+    assert [(g["name"], g["status"]) for g in body["groups"]] == [
+        ("Services", "operational"),
+        ("Europe", "partial_outage"),
+    ]
+    assert [c["name"] for c in body["groups"][1]["components"]] == [
+        "Amsterdam, Netherlands - (AMS)",
+        "Berlin, Germany - (TXL)",
+    ]
+    assert body["groups"][0]["components"][0]["description"] == "The v4 API"
+    assert [i["name"] for i in body["history"]] == ["Slow dashboard"]
+    assert body["history_available"] is True
+    await client.get("/api/cloudflare-status/details")
+    assert client.fake.status_calls == 2
+
+
+async def test_cloudflare_status_details_without_history(client):
+    client.fake.status_history = None
+    body = (await client.get("/api/cloudflare-status/details")).json()
+    assert body["history"] == [] and body["history_available"] is False
+    assert body["incidents"]
+
+
+async def test_cloudflare_status_details_unreachable(client):
+    client.fake.status = None
+    body = (await client.get("/api/cloudflare-status/details")).json()
+    assert body["indicator"] == "unknown"
+    assert body["groups"] == [] and body["history_available"] is False
