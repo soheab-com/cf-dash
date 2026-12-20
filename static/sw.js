@@ -1,5 +1,5 @@
 // Caches the app shell so it opens offline; API calls always go to the network.
-const CACHE = "cf-dash-v43";
+const CACHE = "cf-dash-v44";
 const SHELL = ["./", ...[
   "style.css", "material.css", "glass.css", "settings.css", "motion.css", "appearance.js", "app.js", "motion.js",
   "vendor/navbar/navbar.css", "roboto-flex.woff2",

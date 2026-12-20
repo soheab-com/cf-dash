@@ -1667,6 +1667,7 @@ const SECURITY_TABS = [["protection", "Protection"], ["rules", "Rules"], ["event
 
 async function zoneSecurity(z) {
   const tab = SECURITY_TABS.some(([k]) => k === state.securityTab) ? state.securityTab : "protection";
+  clearTimeout(placeholderTimer); // the panel loads after this; don't let the placeholder replace it
   view.innerHTML = `
     <div class="range chips tool-tabs sub-tabs" role="tablist" aria-label="Security sections">${SECURITY_TABS.map(([k, label]) =>
       `<button class="chip" role="tab" id="sec-${k}" aria-controls="sec-panel" aria-selected="${k === tab}" tabindex="${k === tab ? 0 : -1}" data-sec="${k}">${label}</button>`).join("")}</div>
@@ -2102,6 +2103,7 @@ async function renderAudit() {
   const select = (key, label, options) => `<label class="field"><span>${label}</span><select data-filter="${key}">
     ${options.map(([value, text]) => `<option value="${esc(value)}" ${filters.get(key) === value ? "selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
   const counted = (list, all) => [["", all], ...list.map(x => [x.key, `${x.label} (${x.count.toLocaleString()})`])];
+  clearTimeout(placeholderTimer); // entries load after this; don't let the placeholder replace them
   view.innerHTML = `
     <label class="search">${ICONS.search}<span class="visually-hidden">Search the audit log</span>
       <input id="aq" type="search" placeholder="Search changes" autocomplete="off" value="${esc(filters.get("q") || "")}"></label>
@@ -2248,6 +2250,8 @@ async function renderTools(section = "add") {
   hideTabs();
   $("#refresh").hidden = true;
   const zones = await loadZones();
+  // The panel below fills in after more loading; the placeholder must not wipe it meanwhile.
+  clearTimeout(placeholderTimer);
   view.innerHTML = `
     <div class="range chips tool-tabs" role="tablist" aria-label="Bulk tools">${TOOL_TABS.map(([k, label]) =>
       `<button class="chip" role="tab" id="tool-${k}" aria-controls="tool-panel" aria-selected="${k === section}" tabindex="${k === section ? 0 : -1}" data-tool="${k}">${label}</button>`).join("")}</div>
