@@ -8,7 +8,8 @@ Cloudflare client for the connection that owns that zone, and how to log changes
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Hashable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -33,6 +34,25 @@ class UnknownZone(Exception):
 
 class UnknownConnection(Exception):
     pass
+
+
+class MissingPermission(Exception):
+    """The token lacks a permission a feature needs. Shown as a clear state, not a raw error."""
+
+    def __init__(self, permission: str) -> None:
+        super().__init__(permission)
+        self.permission = permission
+
+
+@asynccontextmanager
+async def needs(permission: str) -> AsyncGenerator[None]:
+    """Turn Cloudflare's 401/403 inside the block into MissingPermission(permission)."""
+    try:
+        yield
+    except CloudflareError as exc:
+        if exc.status in (401, 403):
+            raise MissingPermission(permission) from exc
+        raise
 
 
 class Cached[K: Hashable, V]:
@@ -211,7 +231,7 @@ class Workspace:
             conn.error = (exc.message if isinstance(exc, CloudflareError) else str(exc))[:500]
         else:
             self.hub.zones.put(conn.id, zones)
-            await self._remember(conn, zones)
+            await self.remember(conn, zones)
             conn.status = "ok"
             conn.error = ""
             method = "API token" if conn.kind == "token" else "Cloudflare sign-in"
@@ -228,7 +248,7 @@ class Workspace:
 
         return await self.hub.zones.get(conn.id, load, fresh=refresh)
 
-    async def _remember(self, conn: Connection, zones: list[Zone]) -> None:
+    async def remember(self, conn: Connection, zones: list[Zone]) -> None:
         """Store which connection each zone belongs to. The first connection to see a zone keeps it."""
         ids = [z.id for z in zones]
         if not ids:
@@ -278,7 +298,7 @@ class Workspace:
             if isinstance(result, str):
                 errors.append(ConnectionProblem(conn.id, conn.label, result))
             else:
-                await self._remember(conn, result)
+                await self.remember(conn, result)
         links = {link.zone_id: link for link in await self.session.scalars(select(ZoneLink))}
         labels = {c.id: c.label for c in conns}
         seen: set[str] = set()

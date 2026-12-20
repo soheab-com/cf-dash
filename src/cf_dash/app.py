@@ -30,12 +30,13 @@ from litestar.types import ASGIApp, Receive, Scope, Send
 
 from .cloudflare import CloudflareError, NotConnected
 from .config import Settings, get_settings
-from .core import Hub, UnknownConnection, UnknownZone, prepare_database
+from .core import Hub, MissingPermission, UnknownConnection, UnknownZone, prepare_database
 from .routes.activity import ActivityController
 from .routes.bulk import CrossZoneController, ZoneBulkController
 from .routes.connections import ConnectionController, OAuthController
 from .routes.deps import provide_workspace
 from .routes.search import SearchController
+from .routes.security import SecurityController
 from .routes.templates import TemplateController
 from .routes.tunnels import TunnelController
 from .routes.zones import ZoneController, ZoneListController
@@ -106,6 +107,13 @@ def unknown_connection_handler(_: Request[Any, Any, Any], __: UnknownConnection)
     return Response({"detail": "No such connection", "code": "unknown_connection"}, status_code=404)
 
 
+def missing_permission_handler(_: Request[Any, Any, Any], exc: MissingPermission) -> Response[dict[str, str]]:
+    return Response(
+        {"detail": f"Missing permission: {exc.permission}", "code": "missing_permission", "permission": exc.permission},
+        status_code=403,
+    )
+
+
 def cloudflare_error_handler(_: Request[Any, Any, Any], exc: CloudflareError) -> Response[dict[str, str]]:
     # Cloudflare's 401/403 would look like our own auth failing; report it as a bad gateway answer instead.
     status = 502 if exc.status in (401, 403) or exc.status >= 500 else exc.status
@@ -145,6 +153,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             CrossZoneController,
             TemplateController,
             TunnelController,
+            SecurityController,
             index,
             service_worker,
             static_file,
@@ -160,6 +169,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             NotConnected: not_connected_handler,
             UnknownZone: unknown_zone_handler,
             UnknownConnection: unknown_connection_handler,
+            MissingPermission: missing_permission_handler,
             CloudflareError: cloudflare_error_handler,
         },
         state=State({"oauth_pending": {}}),

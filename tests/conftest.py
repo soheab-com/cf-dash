@@ -105,6 +105,8 @@ class FakeCloudflare:
             ],
             ACCOUNT2: [],
         }
+        self.access_rules = {ZONE: [], ZONE2: []}
+        self.fight_mode = {ZONE: False, ZONE2: False}
         self.tunnel_config = {
             "ingress": [
                 {"hostname": "app.example.com", "service": "http://localhost:8080"},
@@ -162,6 +164,20 @@ class FakeCloudflare:
         return fail(404, f"unmocked {path}")
 
     def graphql(self, body):
+        if "firewallEventsAdaptive" in body["query"]:
+            assert "datetime_geq" in body["variables"]["filter"]
+            event = {
+                "action": "block",
+                "source": "firewallCustom",
+                "ruleId": RULE,
+                "clientCountryName": "NL",
+                "clientIP": "203.0.113.7",
+                "clientRequestHTTPHost": "example.com",
+                "clientRequestPath": "/wp-login.php",
+                "clientRequestHTTPMethodName": "POST",
+                "datetime": "2026-12-20T10:00:00Z",
+            }
+            return httpx.Response(200, json={"data": {"viewer": {"zones": [{"events": [event]}]}}})
         hourly = "httpRequests1hGroups" in body["query"]
         assert hourly == ("until" in body["variables"])
         group = {"dimensions": {"date": body["variables"]["since"]}, "sum": {"requests": 12}, "uniq": {}}
@@ -213,6 +229,28 @@ class FakeCloudflare:
                 return ok([{"id": "ssl", "value": "full"}, {"id": "not_shown", "value": "x"}])
             case "POST", "/purge_cache":
                 return ok({"id": zone_id})
+            case _, r if r.startswith("/firewall/access_rules/rules") and self.denied(token, "access_rules"):
+                return fail(403, "Authentication error")
+            case "GET", "/firewall/access_rules/rules":
+                return ok(self.access_rules[zone_id], result_info={"page": 1, "total_pages": 1})
+            case "POST", "/firewall/access_rules/rules":
+                rule = {"id": self.new_id(), "scope": {"type": "zone"}, **body}
+                self.access_rules[zone_id].append(rule)
+                return ok(rule)
+            case (("PATCH" | "DELETE"), r) if r.startswith("/firewall/access_rules/rules/"):
+                rule = next((x for x in self.access_rules[zone_id] if x["id"] == r.rsplit("/", 1)[1]), None)
+                if rule is None:
+                    return fail(404, "not found")
+                if method == "DELETE":
+                    self.access_rules[zone_id].remove(rule)
+                    return ok({"id": rule["id"]})
+                rule.update(body)
+                return ok(rule)
+            case "GET", "/bot_management":
+                return ok({"fight_mode": self.fight_mode[zone_id]})
+            case "PUT", "/bot_management":
+                self.fight_mode[zone_id] = body["fight_mode"]
+                return ok({"fight_mode": body["fight_mode"]})
         return fail(404, f"unmocked {method} {rest}")
 
 

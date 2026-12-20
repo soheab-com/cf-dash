@@ -292,6 +292,88 @@ class TunnelConfig(msgspec.Struct, kw_only=True):
     source: str = ""
 
 
+# ---------- security ----------
+
+AccessMode = Literal["block", "challenge", "js_challenge", "managed_challenge", "whitelist"]
+AccessTarget = Literal["ip", "ip6", "ip_range", "asn", "country"]
+
+
+class AccessConfig(msgspec.Struct):
+    target: str
+    value: str
+
+
+class AccessScope(msgspec.Struct, kw_only=True):
+    type: str = "zone"
+
+
+class AccessRule(msgspec.Struct, kw_only=True):
+    id: str
+    mode: str
+    configuration: AccessConfig
+    notes: str = ""
+    created_on: str | None = None
+    scope: AccessScope = msgspec.field(default_factory=AccessScope)
+
+
+class AccessRuleBody(TypedDict):
+    mode: AccessMode
+    configuration: dict[str, str]
+    notes: str
+
+
+class AccessRuleChange(TypedDict):
+    mode: AccessMode
+    notes: str
+
+
+class BotManagement(msgspec.Struct, kw_only=True):
+    fight_mode: bool | None = None
+    sbfm_definitely_automated: str | None = None
+    using_latest_model: bool | None = None
+
+
+class SecurityEvent(msgspec.Struct, kw_only=True):
+    action: str = ""
+    source: str = ""
+    ruleId: str = ""
+    clientCountryName: str = ""
+    clientIP: str = ""
+    clientRequestHTTPHost: str = ""
+    clientRequestPath: str = ""
+    clientRequestHTTPMethodName: str = ""
+    datetime: str = ""
+
+
+class _EZone(msgspec.Struct):
+    events: list[SecurityEvent] = []
+
+
+class _EViewer(msgspec.Struct):
+    zones: list[_EZone]
+
+
+class _EData(msgspec.Struct):
+    viewer: _EViewer
+
+
+class EventsResponse(msgspec.Struct):
+    data: _EData | None = None
+    errors: list[ApiMessage] | None = None
+
+
+EVENTS_QUERY = """
+query($zone: String!, $filter: FirewallEventsAdaptiveFilter_InputObject) {
+  viewer { zones(filter: {zoneTag: $zone}) {
+    events: firewallEventsAdaptive(limit: 50, filter: $filter, orderBy: [datetime_DESC]) {
+      action source ruleId clientCountryName clientIP clientRequestHTTPHost clientRequestPath
+      clientRequestHTTPMethodName datetime
+    }
+  } }
+}
+"""
+
+
 # ---------- analytics ----------
 
 
@@ -550,6 +632,40 @@ class Cloudflare:
         return (
             await self.call("PUT", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset, json=body)
         ).rules
+
+    # ip access rules (zone level)
+    async def access_rules(self, zone_id: str) -> list[AccessRule]:
+        return await self.paged(f"/zones/{zone_id}/firewall/access_rules/rules", AccessRule)
+
+    async def create_access_rule(self, zone_id: str, body: AccessRuleBody) -> AccessRule:
+        return await self.call("POST", f"/zones/{zone_id}/firewall/access_rules/rules", AccessRule, json=body)
+
+    async def update_access_rule(self, zone_id: str, rule_id: str, body: AccessRuleChange) -> AccessRule:
+        path = f"/zones/{zone_id}/firewall/access_rules/rules/{rule_id}"
+        return await self.call("PATCH", path, AccessRule, json=body)
+
+    async def delete_access_rule(self, zone_id: str, rule_id: str) -> None:
+        await self._send("DELETE", f"/zones/{zone_id}/firewall/access_rules/rules/{rule_id}")
+
+    # bots
+    async def bot_management(self, zone_id: str) -> BotManagement:
+        return await self.call("GET", f"/zones/{zone_id}/bot_management", BotManagement)
+
+    async def set_fight_mode(self, zone_id: str, on: bool) -> BotManagement:
+        return await self.call("PUT", f"/zones/{zone_id}/bot_management", BotManagement, json={"fight_mode": on})
+
+    # security events
+    async def security_events(self, zone_id: str, since: str) -> list[SecurityEvent]:
+        variables = {"zone": zone_id, "filter": {"datetime_geq": since}}
+        resp = await self._send("POST", "/graphql", json={"query": EVENTS_QUERY, "variables": variables})
+        body = msgspec.json.decode(resp.content, type=EventsResponse)
+        if body.errors:
+            raise CloudflareError(
+                403 if "not authorized" in body.errors[0].message.lower() else 400, body.errors[0].message
+            )
+        if body.data is None or not body.data.viewer.zones:
+            return []
+        return body.data.viewer.zones[0].events
 
     # tunnels (account level)
     async def tunnels(self, account_id: str) -> list[Tunnel]:

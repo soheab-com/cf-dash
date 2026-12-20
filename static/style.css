@@ -459,3 +459,15 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
 .hostnames small { flex-basis: 100%; order: 2; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .missing { border-color: color-mix(in srgb, var(--orange) 45%, var(--line)); }
 .missing .btn { justify-self: start; }
+
+/* security: access rules + events */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.access-rules .row { width: 100%; text-align: start; }
+.access-rules .label b { font-size: 15px; }
+.access-rules .badge { flex: none; }
+.form .field > b.mono { padding: 10px 0; font-size: 16px; }
+.events .event { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; min-width: 0; }
+.events .event-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.events time { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.events .event > b { font-size: 14px; font-weight: 500; }
+.events .hint { margin: 0; }

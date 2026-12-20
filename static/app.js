@@ -32,6 +32,7 @@ class ApiError extends Error {
     super(body?.detail || `Request failed (${status})`);
     this.status = status;
     this.code = body?.code;
+    this.permission = body?.permission;
   }
 }
 
@@ -756,7 +757,7 @@ async function zoneOverview(z, keep) {
   };
 }
 
-const actionLabel = (a) => ({ "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record", setting: "Setting", purge: "Cache purged", "dns.import": "Imported records", firewall: "Custom rule", redirect: "Redirect", zone: "Domain" })[a] || a;
+const actionLabel = (a) => ({ access_rule: "IP access rule", "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record", setting: "Setting", purge: "Cache purged", "dns.import": "Imported records", firewall: "Custom rule", redirect: "Redirect", zone: "Domain" })[a] || a;
 
 function timeAgo(iso) {
   const s = (Date.now() - new Date(iso)) / 1000;
@@ -1089,8 +1090,8 @@ async function zoneRedirects(z, keep) {
   } catch (err) {
     if (err.name === "AbortError") return;
     if (keep) throw err;
-    view.innerHTML = `<div class="card empty"><p>Couldn't load redirects: ${esc(err.message)}</p>
-      <p class="hint">Your token needs the <b>Zone → Single Redirect → Edit</b> permission. Add it to the token on Cloudflare, then refresh.</p></div>`;
+    view.innerHTML = err.code === "missing_permission" ? missingPermission(err.permission, "Redirects")
+      : `<div class="card notice" role="alert">Couldn't load redirects: ${esc(err.message)}</div>`;
     return;
   }
   view.innerHTML = `
@@ -1416,8 +1417,15 @@ async function zoneSecurity(z) {
       ${toggleRow(z, s, "email_obfuscation", "Email address obfuscation", "Hide email addresses in HTML from scrapers while keeping them visible to visitors.")}
       ${toggleRow(z, s, "hotlink_protection", "Hotlink protection", "Block other sites from embedding your images. This can affect previews and feeds.")}
     </ul>`;
-  view.insertAdjacentHTML("beforeend", `<div class="section-title">Custom WAF rules</div><div id="waf" aria-busy="true">${loadingRows(2)}</div>`);
+  view.insertAdjacentHTML("beforeend", `
+    <h2 class="section-title">Bots</h2><div id="bots" aria-busy="true">${loadingRows(1)}</div>
+    <h2 class="section-title">IP access rules</h2><div id="access" aria-busy="true">${loadingRows(2)}</div>
+    <h2 class="section-title">Custom WAF rules</h2><div id="waf" aria-busy="true">${loadingRows(2)}</div>
+    <h2 class="section-title">Recent events <small>· last 24 hours</small></h2><div id="events" aria-busy="true">${loadingRows(3)}</div>`);
+  loadBots(z, $("#bots"));
+  loadAccessRules(z, $("#access"));
   loadFirewall(z, $("#waf"));
+  loadEvents(z, $("#events"));
   $("#uam").onchange = async (e) => {
     const on = e.target.checked;
     const ok = await saveSetting(z, "security_level", on ? "under_attack" : "medium", e.target);
@@ -1425,6 +1433,144 @@ async function zoneSecurity(z) {
     else if (e.target.isConnected) zoneSecurity(z);
   };
   bindSettings(z);
+}
+
+// Shared loader for a Security section: busy state, missing permission card, error notice.
+async function loadSection(container, path, purpose) {
+  if (!container.isConnected) return null;
+  container.setAttribute("aria-busy", "true");
+  try {
+    return await api(path);
+  } catch (err) {
+    if (err.name === "AbortError") return null;
+    if (container.isConnected) {
+      container.innerHTML = err.code === "missing_permission" ? missingPermission(err.permission, purpose)
+        : `<div class="card notice" role="alert">Couldn't load ${esc(purpose.toLowerCase())}: ${esc(err.message)}</div>`;
+    }
+    return null;
+  } finally { container.removeAttribute("aria-busy"); }
+}
+
+async function loadBots(z, container) {
+  const bots = await loadSection(container, `zones/${z.id}/bots`, "Bot Fight Mode");
+  if (!bots || !container.isConnected) return;
+  if (bots.kind !== "fight_mode") {
+    container.innerHTML = `<div class="card"><div class="row"><span class="label"><b>${bots.kind === "super" ? "Super Bot Fight Mode" : "Bot Management"}</b>
+      <span>${esc(bots.note)}</span></span>
+      <a class="btn" href="https://dash.cloudflare.com/${z.account.id}/${z.name}/security/bots" target="_blank" rel="noopener">${ICONS.ext}<span class="visually-hidden">Open bot settings on Cloudflare (opens in a new tab)</span></a></div></div>`;
+    return;
+  }
+  container.innerHTML = `<div class="card"><div class="row">
+    <span class="label" id="bfm-label"><b>Bot Fight Mode</b><span>Challenge requests that look like known bots. It can't be skipped by WAF rules, so it may block API clients and monitoring.</span></span>
+    <span class="switch"><input type="checkbox" id="bfm" ${bots.enabled ? "checked" : ""} aria-labelledby="bfm-label"><span></span></span>
+  </div></div>`;
+  reveal(container);
+  $("#bfm", container).onchange = async (e) => {
+    const box = e.target;
+    const on = box.checked;
+    if (!confirm(on ? `Turn on Bot Fight Mode for ${z.name}? Automated clients may start getting challenged.` : `Turn off Bot Fight Mode for ${z.name}?`)) { box.checked = !on; return; }
+    box.disabled = true;
+    try {
+      const next = await api(`zones/${z.id}/bots`, { method: "PUT", body: { enabled: on } });
+      box.checked = next.enabled;
+      toast(`Bot Fight Mode ${next.enabled ? "on" : "off"}`);
+    } catch (err) {
+      box.checked = !on;
+      toast(err.code === "missing_permission" ? `Missing permission: ${err.permission}` : err.message, true);
+    } finally { box.disabled = false; }
+  };
+}
+
+const ACCESS_MODES = [
+  ["block", "Block"], ["managed_challenge", "Managed challenge"], ["challenge", "Interactive challenge"],
+  ["js_challenge", "JS challenge"], ["whitelist", "Allow"],
+];
+const ACCESS_TARGETS = { ip: "IP", ip6: "IPv6", ip_range: "Range", asn: "ASN", country: "Country" };
+const accessMode = (m) => ACCESS_MODES.find(([k]) => k === m)?.[1] || m;
+const modeTone = (m) => m === "whitelist" ? "good" : m === "block" ? "bad" : "warn";
+
+async function loadAccessRules(z, container) {
+  const rules = await loadSection(container, `zones/${z.id}/access-rules`, "IP access rules");
+  if (!rules || !container.isConnected) return;
+  container.innerHTML = `<ul class="card list access-rules">${rules.map((r, i) => `<li>
+    <button class="row" data-rule="${i}">
+      <span class="label"><b class="mono">${esc(r.configuration.value)}</b>
+        <span>${esc(ACCESS_TARGETS[r.configuration.target] || r.configuration.target)}${r.scope.type !== "zone" ? " · From the account, read only" : ""}${r.notes ? ` · ${esc(r.notes)}` : ""}</span></span>
+      <span class="badge ${modeTone(r.mode)}">${esc(accessMode(r.mode))}</span>${ICONS.chev}
+    </button></li>`).join("") || '<li class="empty">No IP access rules yet</li>'}</ul>
+    <button class="btn block waf-add" data-rule="new">Add IP access rule</button>`;
+  reveal(container);
+  container.onclick = (e) => {
+    const b = e.target.closest("[data-rule]");
+    if (b) accessSheet(z, container, rules[b.dataset.rule]);
+  };
+}
+
+function accessSheet(z, container, rule) {
+  const locked = rule && rule.scope.type !== "zone";
+  openSheet(`<h2 id="sheet-title">${rule ? (locked ? "IP access rule" : "Edit IP access rule") : "Add IP access rule"}</h2>
+    <form class="form" id="access-form">
+      ${rule ? `<div class="field"><span>${esc(ACCESS_TARGETS[rule.configuration.target] || rule.configuration.target)}</span><b class="mono">${esc(rule.configuration.value)}</b></div>`
+      : `<label class="field"><span>IP, range, ASN or country</span>
+        <input name="value" required maxlength="100" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="203.0.113.7" aria-describedby="access-help"></label>
+        <p class="hint" id="access-help">Examples: <code>203.0.113.7</code>, <code>2001:db8::1</code>, <code>198.51.100.0/24</code> (IPv4 /16 or /24, IPv6 /32, /48 or /64), <code>AS13335</code>, <code>NL</code>.</p>`}
+      <fieldset class="choice" ${locked ? "disabled" : ""}><legend>Action</legend>
+        ${ACCESS_MODES.map(([k, label]) => `<label class="chip-radio"><input type="radio" name="mode" value="${k}" ${(rule?.mode || "block") === k ? "checked" : ""}> ${label}</label>`).join("")}
+      </fieldset>
+      <label class="field"><span>Note (optional)</span><input name="notes" maxlength="500" value="${esc(rule?.notes || "")}" ${locked ? "disabled" : ""}></label>
+      ${locked ? `<p class="hint">This rule is set for the whole account, so change it on Cloudflare.</p><button type="button" class="btn" id="access-close">Done</button>`
+      : `<button class="btn primary">${rule ? "Save" : "Add rule"}</button>${rule ? '<button type="button" class="btn danger" id="access-delete">Delete rule</button>' : ""}`}
+    </form>`);
+  if (locked) { $("#access-close").onclick = closeSheet; return; }
+  const form = $("#access-form");
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    if (data.mode === "block" && !confirm(`Block ${rule ? rule.configuration.value : data.value.trim()} on ${z.name}?`)) return;
+    submitSheet($(".primary", form), async () => {
+      if (rule) await api(`zones/${z.id}/access-rules/${rule.id}`, { method: "PATCH", body: { mode: data.mode, notes: data.notes } });
+      else await api(`zones/${z.id}/access-rules`, { method: "POST", body: { mode: data.mode, value: data.value, notes: data.notes } });
+      return rule ? "Rule saved" : "Rule added";
+    }, () => loadAccessRules(z, container));
+  };
+  if (rule) $("#access-delete").onclick = (e) => {
+    if (!confirm(`Delete the rule for ${rule.configuration.value}?`)) return;
+    submitSheet(e.currentTarget, async () => {
+      await api(`zones/${z.id}/access-rules/${rule.id}`, { method: "DELETE" });
+      return "Rule deleted";
+    }, () => loadAccessRules(z, container));
+  };
+}
+
+const EVENT_SOURCES = {
+  firewallCustom: "Custom rule", firewallManaged: "Managed rules", firewallRules: "Firewall rule", firewallrules: "Firewall rule",
+  ip: "IP access rule", iprange: "IP access rule", asn: "IP access rule (ASN)", country: "IP access rule (country)",
+  securitylevel: "Security level", bic: "Browser Integrity Check", hot: "Hotlink protection", ratelimit: "Rate limiting",
+  botFight: "Bot Fight Mode", botManagement: "Bot management", uablock: "User agent block", zonelockdown: "Zone lockdown",
+  waf: "WAF", l7ddos: "DDoS protection", validation: "Request validation", apiShield: "API Shield", dlp: "Data loss prevention",
+};
+const EVENT_ACTIONS = {
+  block: ["bad", "Blocked"], drop: ["bad", "Dropped"], challenge: ["warn", "Challenged"], jschallenge: ["warn", "JS challenge"],
+  managed_challenge: ["warn", "Managed challenge"], challenge_solved: ["good", "Challenge solved"], jschallenge_solved: ["good", "Challenge solved"],
+  managed_challenge_non_interactive_solved: ["good", "Challenge passed"], managed_challenge_interactive_solved: ["good", "Challenge solved"],
+  allow: ["good", "Allowed"], bypass: ["good", "Bypassed"], skip: ["", "Skipped"], log: ["", "Logged"],
+};
+
+async function loadEvents(z, container) {
+  const events = await loadSection(container, `zones/${z.id}/security-events`, "Recent security events");
+  if (!events || !container.isConnected) return;
+  container.innerHTML = events.length ? `<ul class="card list events">${events.map(ev => {
+    const [tone, label] = EVENT_ACTIONS[ev.action] || ["", ev.action.replaceAll("_", " ")];
+    const when = new Date(ev.datetime);
+    const rule = EVENT_SOURCES[ev.source] || ev.source;
+    return `<li class="event">
+      <div class="event-head"><span class="badge ${tone}">${esc(label)}</span>
+        <time datetime="${esc(ev.datetime)}">${when.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" })}</time></div>
+      <b class="mono">${esc(ev.clientRequestHTTPMethodName)} ${esc(ev.clientRequestHTTPHost)}${esc(ev.clientRequestPath)}</b>
+      <span class="hint">${esc(rule)}${ev.ruleId && ev.ruleId !== ev.source ? ` <span class="mono">${esc(ev.ruleId.slice(0, 12))}</span>` : ""} · ${esc(ev.clientCountryName || "Unknown country")} · <span class="mono">${esc(ev.clientIP)}</span></span>
+    </li>`;
+  }).join("")}</ul>` : '<div class="card empty">No security events in the last 24 hours</div>';
+  reveal(container);
 }
 
 // ---------- tunnels ----------
@@ -2010,7 +2156,8 @@ async function loadFirewall(z, container) {
     rules = await api(`zones/${z.id}/firewall`);
   } catch (err) {
     if (err.name === "AbortError") return;
-    container.innerHTML = `<p class="hint">${esc(err.message)} · Check Zone WAF permissions.</p>`;
+    container.innerHTML = err.code === "missing_permission" ? missingPermission(err.permission, "Custom WAF rules")
+      : `<div class="card notice" role="alert">Couldn't load custom rules: ${esc(err.message)}</div>`;
     return;
   } finally { container.removeAttribute("aria-busy"); }
   if (!container.isConnected) return;

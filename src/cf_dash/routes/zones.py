@@ -25,14 +25,18 @@ from ..cloudflare import (
     FirewallRule,
     ImportResult,
     PurgeBody,
+    Rule,
     Zone,
     ZoneSetting,
 )
-from ..core import Workspace, ZoneEntry, ZoneList
+from ..core import Workspace, ZoneEntry, ZoneList, needs
 from ..models import RecentPurge
 from ..purge import LABELS, PER_REQUEST, RECENT_KEEP, PurgeKind, PurgeOption, invalid, options
 from ..redirects import RedirectOut, SimpleRedirect, describe, to_rule
 from .deps import HEX32, Ok, RecordId, RuleId, ZoneId, provide_cf
+
+WAF_PERMISSION = "Zone → Zone WAF → Edit"
+REDIRECT_PERMISSION = "Zone → Single Redirect → Edit"
 
 SETTINGS = frozenset(
     {
@@ -143,6 +147,16 @@ class DnssecIn(msgspec.Struct, forbid_unknown_fields=True):
 class ImportForm:
     file: UploadFile
     proxied: bool = False
+
+
+async def _redirect_rules(cf: Cloudflare, zone_id: str) -> list[Rule]:
+    async with needs(REDIRECT_PERMISSION):
+        return await cf.redirect_rules(zone_id)
+
+
+async def _put_redirect_rules(cf: Cloudflare, zone_id: str, rules: list[Rule]) -> list[Rule]:
+    async with needs(REDIRECT_PERMISSION):
+        return await cf.put_redirect_rules(zone_id, rules)
 
 
 def record_summary(rec: DnsRecord) -> str:
@@ -398,7 +412,8 @@ class ZoneController(Controller):
 
     @get("/firewall")
     async def firewall(self, cf: NamedDependency[Cloudflare], zone_id: ZoneId) -> list[FirewallRule]:
-        ruleset = await cf.firewall_ruleset(zone_id)
+        async with needs(WAF_PERMISSION):
+            ruleset = await cf.firewall_ruleset(zone_id)
         return ruleset.rules if ruleset else []
 
     @post("/firewall")
@@ -409,16 +424,17 @@ class ZoneController(Controller):
         data: JSONBody[FirewallIn],
         workspace: NamedDependency[Workspace],
     ) -> Ok:
-        await cf.save_firewall_rule(
-            zone_id,
-            data.id,
-            {
-                "description": data.description,
-                "expression": data.expression,
-                "action": data.action,
-                "enabled": data.enabled,
-            },
-        )
+        async with needs(WAF_PERMISSION):
+            await cf.save_firewall_rule(
+                zone_id,
+                data.id,
+                {
+                    "description": data.description,
+                    "expression": data.expression,
+                    "action": data.action,
+                    "enabled": data.enabled,
+                },
+            )
         await workspace.log(
             await workspace.zone_name(zone_id),
             "firewall",
@@ -430,7 +446,7 @@ class ZoneController(Controller):
 
     @get("/redirects")
     async def list_redirects(self, cf: NamedDependency[Cloudflare], zone_id: ZoneId) -> list[RedirectOut]:
-        return [describe(r) for r in await cf.redirect_rules(zone_id)]
+        return [describe(r) for r in await _redirect_rules(cf, zone_id)]
 
     @post("/redirects")
     async def create_redirect(
@@ -440,8 +456,8 @@ class ZoneController(Controller):
         data: JSONBody[SimpleRedirect],
         workspace: NamedDependency[Workspace],
     ) -> list[RedirectOut]:
-        rules = await cf.redirect_rules(zone_id)
-        saved = await cf.put_redirect_rules(zone_id, [*rules, to_rule(data)])
+        rules = await _redirect_rules(cf, zone_id)
+        saved = await _put_redirect_rules(cf, zone_id, [*rules, to_rule(data)])
         await workspace.log(
             await workspace.zone_name(zone_id), "redirect", f"Added {data.host}{data.path or ''} → {data.target}"
         )
@@ -456,10 +472,12 @@ class ZoneController(Controller):
         data: JSONBody[SimpleRedirect],
         workspace: NamedDependency[Workspace],
     ) -> list[RedirectOut]:
-        rules = await cf.redirect_rules(zone_id)
+        rules = await _redirect_rules(cf, zone_id)
         if not any(r.id == rule_id for r in rules):
             raise NotFoundException("No such redirect")
-        saved = await cf.put_redirect_rules(zone_id, [to_rule(data, rule_id) if r.id == rule_id else r for r in rules])
+        saved = await _put_redirect_rules(
+            cf, zone_id, [to_rule(data, rule_id) if r.id == rule_id else r for r in rules]
+        )
         await workspace.log(
             await workspace.zone_name(zone_id), "redirect", f"Edited {data.host}{data.path or ''} → {data.target}"
         )
@@ -469,11 +487,11 @@ class ZoneController(Controller):
     async def delete_redirect(
         self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, rule_id: RuleId, workspace: NamedDependency[Workspace]
     ) -> list[RedirectOut]:
-        rules = await cf.redirect_rules(zone_id)
+        rules = await _redirect_rules(cf, zone_id)
         gone = next((r for r in rules if r.id == rule_id), None)
         if gone is None:
             raise NotFoundException("No such redirect")
-        saved = await cf.put_redirect_rules(zone_id, [r for r in rules if r.id != rule_id])
+        saved = await _put_redirect_rules(cf, zone_id, [r for r in rules if r.id != rule_id])
         await workspace.log(
             await workspace.zone_name(zone_id), "redirect", f"Deleted {gone.description or gone.expression}"
         )

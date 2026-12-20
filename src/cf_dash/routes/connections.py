@@ -21,14 +21,15 @@ from litestar.params import FromQuery, JSONBody, PathParameter, QueryParameter
 from litestar.response import Redirect
 
 from .. import cloudflare as cfapi
-from ..cloudflare import Cloudflare, CloudflareError
+from ..cloudflare import Cloudflare, CloudflareError, Zone
 from ..config import Settings
 from ..core import Workspace, expiry, plural
 from ..models import Connection
 from .deps import Ok
 
 # Permissions for the pre-filled "create token" link. Keys from Cloudflare's token template docs.
-# Groups without a documented short key (Single Redirect, Zone WAF, Cloudflare Tunnel, Bot Management)
+# firewall_services covers IP Access Rules. Groups without a documented short key
+# (Single Redirect, Zone WAF, Cloudflare Tunnel, Bot Management)
 # have to be added by hand; the README and connect screen say so.
 TOKEN_PERMISSIONS = [
     {"key": "zone", "type": "edit"},
@@ -37,6 +38,7 @@ TOKEN_PERMISSIONS = [
     {"key": "cache", "type": "purge"},
     {"key": "analytics", "type": "read"},
     {"key": "ssl_and_certificates", "type": "read"},
+    {"key": "firewall_services", "type": "edit"},
 ]
 
 ConnectionId = Annotated[int, PathParameter(ge=1, description="Stored connection id")]
@@ -95,8 +97,8 @@ def describe(c: Connection) -> ConnectionOut:
     )
 
 
-async def _verified(http: httpx.AsyncClient, token: str) -> int:
-    """Check a token with Cloudflare and return how many zones it can see."""
+async def _verified(http: httpx.AsyncClient, token: str) -> list[Zone]:
+    """Check a token with Cloudflare and return the zones it can see."""
     cf = Cloudflare(http, token)
     try:
         status = await cf.verify_token()
@@ -105,7 +107,7 @@ async def _verified(http: httpx.AsyncClient, token: str) -> int:
         raise HTTPException(status_code=400, detail=f"Cloudflare didn't accept that token: {exc.message}") from exc
     if status.status != "active":
         raise HTTPException(status_code=400, detail=f"That token is {status.status}")
-    return len(zones)
+    return zones
 
 
 async def _revoke(http: httpx.AsyncClient, settings: NamedDependency[Settings], conn: Connection) -> None:
@@ -142,15 +144,18 @@ class ConnectionController(Controller):
         self, data: JSONBody[TokenIn], state: State, workspace: NamedDependency[Workspace]
     ) -> ConnectionOut:
         token = data.token.strip()
-        count = await _verified(state.http, token)
+        zones = await _verified(state.http, token)
         existing = await workspace.connections()
         conn = Connection(
             kind="token",
             label=data.label.strip() or ("Cloudflare" if not existing else f"Cloudflare {len(existing) + 1}"),
-            detail=f"API token, {plural(count, 'domain')}",
+            detail=f"API token, {plural(len(zones), 'domain')}",
             access_token=token,
         )
         workspace.session.add(conn)
+        await workspace.session.flush()
+        await workspace.remember(conn, zones)
+        workspace.hub.zones.put(conn.id, zones)
         await workspace.session.commit()
         return describe(conn)
 
@@ -189,13 +194,13 @@ class ConnectionController(Controller):
     ) -> ConnectionOut:
         conn = await workspace.connection(connection_id)
         token = data.token.strip()
-        count = await _verified(state.http, token)
+        zones = await _verified(state.http, token)
         conn.kind = "token"
         conn.access_token = token
         conn.refresh_token = None
         conn.expires_at = None
         conn.status, conn.error = "ok", ""
-        conn.detail = f"API token, {plural(count, 'domain')}"
+        conn.detail = f"API token, {plural(len(zones), 'domain')}"
         workspace.forget_connection(conn.id)
         await workspace.session.commit()
         return describe(conn)
