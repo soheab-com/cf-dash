@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .config import get_settings
 
-__all__ = ["Change", "Connection", "DnsTemplate", "ZoneLink", "orm_registry"]
+__all__ = ["Change", "Connection", "DnsTemplate", "RecentPurge", "ZoneLink", "orm_registry"]
 
 
 def _key() -> str:
@@ -66,3 +66,13 @@ class DnsTemplate(BigIntAuditBase):
     name: Mapped[str] = mapped_column(String(100), unique=True)
     description: Mapped[str] = mapped_column(String(500), default="")
     records: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+
+
+class RecentPurge(BigIntAuditBase):
+    """A purge input worth repeating: what kind and which values, per zone."""
+
+    __tablename__ = "recent_purge"
+
+    zone_id: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    values: Mapped[list[str]] = mapped_column(JSONB, default=list)

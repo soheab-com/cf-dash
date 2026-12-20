@@ -127,3 +127,46 @@ async def test_static_files_have_types_and_stay_inside(client):
     assert (await client.get("/static/manifest.webmanifest")).headers["content-type"] == "application/manifest+json"
     assert (await client.get("/static/../pyproject.toml")).status_code == 404
     assert (await client.get("/static/%2e%2e/pyproject.toml")).status_code == 404
+
+
+async def test_purge_kinds_and_recent(client):
+    await connect(client)
+    path = f"/api/zones/{ZONE}/purge"
+    opts = (await client.get(path)).json()
+    assert {o["kind"]: o["allowed"] for o in opts["options"]} == {
+        "files": True,
+        "hosts": True,
+        "prefixes": True,
+        "tags": True,
+    }
+    for body in (
+        {"hosts": ["www.example.com", "example.com"]},
+        {"prefixes": ["example.com/blog/"]},
+        {"tags": ["product-1"]},
+        {"files": ["https://example.com/a.css"]},
+        {"hosts": ["www.example.com", "example.com"]},
+    ):
+        r = await client.post(path, json=body, headers=H)
+        assert r.status_code == 200, r.text
+    sent = [c[2] for c in client.fake.calls if c[1] == f"/zones/{ZONE}/purge_cache"]
+    assert sent[0] == {"hosts": ["www.example.com", "example.com"]}
+    recent = (await client.get(path)).json()["recent"]
+    assert recent[0]["kind"] == "hosts", "repeating an input moves it to the top instead of duplicating"
+    assert [r["kind"] for r in recent].count("hosts") == 1
+
+    for bad in ({"prefixes": ["https://example.com/x"]}, {"hosts": ["not a host"]}, {"tags": ["a,b"]}, {}):
+        assert (await client.post(path, json=bad, headers=H)).status_code == 400
+    both = {"hosts": ["example.com"], "tags": ["x"]}
+    assert (await client.post(path, json=both, headers=H)).status_code == 400
+
+
+async def test_purge_respects_plan_table(client, monkeypatch):
+    from cf_dash import purge
+
+    monkeypatch.setitem(purge.PLAN_SUPPORT, "free", frozenset({"files"}))
+    await connect(client)
+    opts = (await client.get(f"/api/zones/{ZONE}/purge")).json()["options"]
+    tags = next(o for o in opts if o["kind"] == "tags")
+    assert tags["allowed"] is False and "Free plan" in tags["reason"]
+    r = await client.post(f"/api/zones/{ZONE}/purge", json={"tags": ["x"]}, headers=H)
+    assert r.status_code == 400 and "Free plan" in r.json()["detail"]

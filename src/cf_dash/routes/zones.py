@@ -12,6 +12,7 @@ from litestar.datastructures import UploadFile
 from litestar.di import NamedDependency, Provide
 from litestar.exceptions import HTTPException, NotFoundException
 from litestar.params import FromPath, FromQuery, JSONBody, MultipartBody, QueryParameter
+from sqlalchemy import select
 
 from ..cloudflare import (
     CertificatePack,
@@ -23,10 +24,13 @@ from ..cloudflare import (
     Dnssec,
     FirewallRule,
     ImportResult,
+    PurgeBody,
     Zone,
     ZoneSetting,
 )
 from ..core import Workspace, ZoneEntry, ZoneList
+from ..models import RecentPurge
+from ..purge import LABELS, PER_REQUEST, RECENT_KEEP, PurgeKind, PurgeOption, invalid, options
 from ..redirects import RedirectOut, SimpleRedirect, describe, to_rule
 from .deps import HEX32, Ok, RecordId, RuleId, ZoneId, provide_cf
 
@@ -108,7 +112,23 @@ class SettingIn(msgspec.Struct, forbid_unknown_fields=True):
 
 class PurgeIn(msgspec.Struct, forbid_unknown_fields=True):
     everything: bool = False
-    files: Annotated[list[str], msgspec.Meta(max_length=30)] = []
+    files: Annotated[list[str], msgspec.Meta(max_length=PER_REQUEST)] = []
+    hosts: Annotated[list[str], msgspec.Meta(max_length=PER_REQUEST)] = []
+    prefixes: Annotated[list[str], msgspec.Meta(max_length=PER_REQUEST)] = []
+    tags: Annotated[list[str], msgspec.Meta(max_length=PER_REQUEST)] = []
+
+
+class RecentOut(msgspec.Struct):
+    id: int
+    kind: PurgeKind
+    values: list[str]
+    at: datetime
+
+
+class PurgeOptionsOut(msgspec.Struct):
+    plan: str
+    options: list[PurgeOption]
+    recent: list[RecentOut]
 
 
 class PauseIn(msgspec.Struct, forbid_unknown_fields=True):
@@ -263,6 +283,21 @@ class ZoneController(Controller):
 
     # cache
 
+    @get("/purge")
+    async def purge_options(
+        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, workspace: NamedDependency[Workspace]
+    ) -> PurgeOptionsOut:
+        """Purge methods the plan allows, and recent inputs to repeat."""
+        z = await cf.zone(zone_id)
+        rows = await workspace.session.scalars(
+            select(RecentPurge)
+            .where(RecentPurge.zone_id == zone_id)
+            .order_by(RecentPurge.updated_at.desc(), RecentPurge.id.desc())
+            .limit(RECENT_KEEP)
+        )
+        recent = [RecentOut(r.id, msgspec.convert(r.kind, PurgeKind), r.values, r.updated_at) for r in rows]
+        return PurgeOptionsOut(z.plan.name, options(z.plan.legacy_id, z.plan.name), recent)
+
     @post("/purge", status_code=200)
     async def purge(
         self,
@@ -273,14 +308,55 @@ class ZoneController(Controller):
     ) -> Ok:
         if data.everything:
             await cf.purge(zone_id, {"purge_everything": True})
-            detail = "everything"
-        elif data.files:
-            await cf.purge(zone_id, {"files": data.files})
-            detail = ", ".join(data.files)
-        else:
-            raise HTTPException(status_code=400, detail="Nothing to purge")
-        await workspace.log(await workspace.zone_name(zone_id), "purge", detail)
+            await workspace.log(await workspace.zone_name(zone_id), "purge", "everything")
+            return Ok()
+        choices: list[tuple[PurgeKind, list[str]]] = [
+            ("files", data.files),
+            ("hosts", data.hosts),
+            ("prefixes", data.prefixes),
+            ("tags", data.tags),
+        ]
+        given: list[tuple[PurgeKind, list[str]]] = [(k, v) for k, v in choices if v]
+        if len(given) != 1:
+            raise HTTPException(status_code=400, detail="Purge one kind of thing at a time")
+        kind, raw = given[0]
+        values = list(dict.fromkeys(v.strip() for v in raw if v.strip()))
+        bad = [v for v in values if invalid(kind, v)]
+        if bad:
+            raise HTTPException(status_code=400, detail=f"Not valid {LABELS[kind].lower()}: {', '.join(bad[:3])}")
+        z = await cf.zone(zone_id)
+        allowed = {o.kind: o for o in options(z.plan.legacy_id, z.plan.name)}
+        if not allowed[kind].allowed:
+            raise HTTPException(status_code=400, detail=allowed[kind].reason)
+        body: PurgeBody
+        match kind:
+            case "files":
+                body = {"files": values}
+            case "hosts":
+                body = {"hosts": values}
+            case "prefixes":
+                body = {"prefixes": values}
+            case "tags":
+                body = {"tags": values}
+        await cf.purge(zone_id, body)
+        await self._remember(workspace, zone_id, kind, values)
+        await workspace.log(z.name, "purge", f"{LABELS[kind]}: {', '.join(values)}")
         return Ok()
+
+    @staticmethod
+    async def _remember(workspace: Workspace, zone_id: str, kind: PurgeKind, values: list[str]) -> None:
+        rows = list(
+            await workspace.session.scalars(
+                select(RecentPurge).where(RecentPurge.zone_id == zone_id).order_by(RecentPurge.updated_at.desc())
+            )
+        )
+        same = next((r for r in rows if r.kind == kind and r.values == values), None)
+        if same is not None:
+            same.updated_at = datetime.now(UTC)
+        else:
+            workspace.session.add(RecentPurge(zone_id=zone_id, kind=kind, values=values))
+            for old in rows[RECENT_KEEP - 1 :]:
+                await workspace.session.delete(old)
 
     @patch("/pause")
     async def pause(

@@ -1292,18 +1292,10 @@ async function zoneCaching(z) {
   const s = await loadSettings(z);
   const dev = s.development_mode;
   view.innerHTML = `
-    <div class="section-title">Purge cache</div>
-    <div class="card">
-      <form class="form" id="pf" style="padding:16px">
-        <label class="field"><span>URLs to purge</span>
-          <textarea name="files" rows="3" placeholder="https://${esc(z.name)}/style.css&#10;One per line, up to 30"></textarea>
-        </label>
-      </form>
-      <div class="actions" style="padding-top:0">
-        <button class="btn" id="purge-urls">Purge URLs</button>
-        <button class="btn primary" id="purge-all">Purge everything</button>
-      </div>
-    </div>
+    <h2 class="section-title">Purge cache</h2>
+    <div class="card purge" id="purge-card" aria-busy="true">${loadingRows(1)}</div>
+    <h2 class="section-title" id="recent-title" hidden>Recent purges</h2>
+    <ul class="card list" id="recent-purges" aria-labelledby="recent-title" hidden></ul>
     <div class="section-title">Settings</div>
     <ul class="card list">
       ${toggleRow(z, s, "development_mode", "Development mode", dev?.value === "on" && dev.time_remaining ? `Bypasses the cache · ${Math.ceil(dev.time_remaining / 60)} min left` : "Bypass the cache for 3 hours while you work")}
@@ -1319,21 +1311,89 @@ async function zoneCaching(z) {
       ${toggleRow(z, s, "0rtt", "0-RTT", "Faster repeat connections over TLS 1.3")}
       ${toggleRow(z, s, "ipv6", "IPv6", "Answer visitors over IPv6")}
     </ul>`;
-  const purge = async (body, btn) => {
-    setBusy(btn, true);
-    try { await api(`zones/${z.id}/purge`, { method: "POST", body }); toast("Cache purged"); }
-    catch (err) { toast(err.message, true); return false; }
-    finally { setBusy(btn, false); }
-    return true;
-  };
-  $("#purge-all").onclick = (e) => confirm(`Purge everything cached for ${z.name}?`) && purge({ everything: true }, e.target);
-  $("#purge-urls").onclick = (e) => {
-    const files = $("#pf").files.value.split(/\s+/).map((x) => x.trim()).filter(Boolean);
-    if (!files.length) return toast("Add at least one URL", true);
-    const input = $("#pf").files;
-    purge({ files: files.slice(0, 30) }, e.target).then(ok => { if (ok) input.value = ""; });
-  };
+  loadPurge(z);
   bindSettings(z);
+}
+
+const PURGE_HELP = {
+  files: ["URLs to purge", "https://{zone}/style.css", "Full URLs, one per line"],
+  hosts: ["Hostnames to purge", "www.{zone}", "Everything cached under these hostnames"],
+  prefixes: ["Prefixes to purge", "{zone}/blog/", "Hostname and path, without https://"],
+  tags: ["Cache tags to purge", "product-42", "Tags your origin sends in the Cache-Tag header"],
+};
+const PURGE_NAMES = { files: "URLs", hosts: "Hostnames", prefixes: "Prefixes", tags: "Cache tags" };
+const PURGE_ONE = { files: "URL", hosts: "hostname", prefixes: "prefix", tags: "cache tag" };
+
+async function loadPurge(z) {
+  const card = $("#purge-card");
+  let data;
+  try {
+    data = await api(`zones/${z.id}/purge`);
+  } catch (error) {
+    if (error.name === "AbortError" || !card.isConnected) return;
+    data = { plan: z.plan.name, recent: [], options: ["files", "hosts", "prefixes", "tags"].map(kind => ({ kind, label: PURGE_NAMES[kind], allowed: true, reason: "", limit: 30 })) };
+  }
+  if (!card.isConnected) return;
+  card.removeAttribute("aria-busy");
+  let kind = data.options.find(o => o.allowed)?.kind || "files";
+  card.innerHTML = `
+    <fieldset class="choice purge-kinds"><legend>Purge by</legend>
+      ${data.options.map(o => `<label class="chip-radio"><input type="radio" name="purge-kind" value="${o.kind}" ${o.kind === kind ? "checked" : ""} ${o.allowed ? "" : `disabled aria-describedby="why-${o.kind}"`}> ${esc(o.label)}</label>`).join("")}
+    </fieldset>
+    ${data.options.filter(o => !o.allowed).map(o => `<p class="hint" id="why-${o.kind}">${esc(o.reason)}.</p>`).join("")}
+    <form class="form flush" id="pf" autocomplete="off">
+      <label class="field"><span id="purge-label"></span>
+        <textarea name="values" rows="3" autocapitalize="off" spellcheck="false" aria-describedby="purge-help"></textarea>
+        <span class="help" id="purge-help"></span></label>
+    </form>
+    <div class="actions flush-x">
+      <button class="btn" id="purge-some">Purge</button>
+      <button class="btn primary" id="purge-all">Purge everything</button>
+    </div>`;
+  const form = $("#pf", card);
+  const sync = () => {
+    const [label, example, help] = PURGE_HELP[kind];
+    const limit = data.options.find(o => o.kind === kind).limit;
+    $("#purge-label").textContent = label;
+    form.values.placeholder = example.replace("{zone}", z.name);
+    $("#purge-help").textContent = `${help}. Up to ${limit}.`;
+    $("#purge-some").textContent = `Purge these ${kind === "files" ? "URLs" : PURGE_NAMES[kind].toLowerCase()}`;
+  };
+  card.onchange = e => { if (e.target.name === "purge-kind") { kind = e.target.value; sync(); } };
+  sync();
+  const send = async (body, button, quiet = false) => {
+    setBusy(button, true);
+    try {
+      await api(`zones/${z.id}/purge`, { method: "POST", body });
+      toast("Cache purged");
+      if (!quiet) form.values.value = "";
+      if (!body.everything) drawRecent(await api(`zones/${z.id}/purge`).then(d => d.recent).catch(() => data.recent));
+      return true;
+    } catch (error) { toast(error.message, true); return false; }
+    finally { if (button.isConnected) setBusy(button, false); }
+  };
+  $("#purge-all").onclick = e => confirm(`Purge everything cached for ${z.name}? Visitors get slower pages until the cache fills again.`) && send({ everything: true }, e.currentTarget);
+  $("#purge-some").onclick = e => {
+    const values = form.values.value.split(/[\s,]+/).map(x => x.trim()).filter(Boolean);
+    if (!values.length) { form.values.focus(); return toast(`Add at least one ${PURGE_ONE[kind]}`, true); }
+    const limit = data.options.find(o => o.kind === kind).limit;
+    if (values.length > limit) return toast(`Up to ${limit} at a time`, true);
+    send({ [kind]: values }, e.currentTarget);
+  };
+  const drawRecent = recent => {
+    const list = $("#recent-purges");
+    if (!list?.isConnected) return;
+    list.hidden = $("#recent-title").hidden = !recent.length;
+    list.innerHTML = recent.map((r, i) => `<li class="row recent">
+      <span class="label"><b>${esc(PURGE_NAMES[r.kind])}</b><span class="mono">${esc(r.values.join(", "))}</span><span>${timeAgo(r.at)}</span></span>
+      <button class="btn" data-recent="${i}">Purge again<span class="visually-hidden">: ${esc(r.values.join(", "))}</span></button></li>`).join("");
+    list.onclick = e => {
+      const b = e.target.closest("[data-recent]");
+      if (b) { const r = recent[+b.dataset.recent]; send({ [r.kind]: r.values }, b, true); }
+    };
+  };
+  drawRecent(data.recent);
+  reveal(card);
 }
 
 async function zoneSecurity(z) {
