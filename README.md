@@ -1,104 +1,257 @@
-# Domains
+# cf-dash
 
-A phone-first manager for Cloudflare domains. Installable as a PWA.
+A phone-first app for managing your Cloudflare domains. Edit DNS, purge the cache, see who your firewall blocked, and check Cloudflare's status, all from your phone. Install it on your home screen and it works like an app.
 
-Use the palette button to open Settings. Design switches between Material 3 (default), Liquid Glass and Classic. All follow the system light or dark setting. Background remembers an image and blur amount for each design. Custom images are resized to a maximum of 1800 pixels and stored as one shared JPEG in browser local storage. Connection manages the Cloudflare credentials.
+You host it yourself. Your Cloudflare tokens stay on your server, encrypted in your own database.
 
-Liquid Glass uses the [Liquid Glass Navbar 1.1.0 source](https://github.com/soheab-com/liquid-glass-navbar/tree/8151d736f801d3b3ea2880a54657630884ff76ef) under MPL-2.0. The browser loads the JavaScript when this design is used in a zone. The files under `static/vendor/navbar` are the minified ES module and CSS from that revision's build, with its license. Roboto Flex is served locally under the SIL Open Font License.
+![cf-dash on three phones: the domain list, a domain's traffic overview, and a security event](docs/images/hero.png)
 
-Landscape wallpapers from Unsplash include [Lake](https://images.unsplash.com/photo-1470770841072-f978cf4d019e), [Summit](https://images.unsplash.com/photo-1464822759023-fed622ff2c3b) and [Mist](https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05).
+## What it does
 
-- Connections: several Cloudflare accounts at once, each with its own API token or OAuth sign-in. Rename, re-check, replace the token or remove each one under Settings → Connection. Domains are grouped by connection, and a connection that fails is shown without hiding the others.
-- Home: pin domains to the top, quick actions per domain (pin, purge everything, Under Attack mode, development mode, pause) with a confirm before anything visitors would notice, and a small Cloudflare status pill from cloudflarestatus.com.
-- Search: the domain search box also searches DNS records (name, content and comment) in every domain on every connection, and links straight to the record.
-- DNS records: filter by proxy status, copy values, duplicate, add, edit, delete, proxy toggle, import and export a BIND zone file. Select several records to proxy, unproxy, change TTL, delete or save them as a template at once.
-- Bulk tools (home → Bulk tools): add records to many domains at once, find and replace record content across domains with a preview, and DNS templates (with `{domain}` and `{sub}` placeholders) that can be previewed, applied, imported and exported. Each item in a bulk run reports its own result.
-- SSL/TLS: encryption mode, HTTPS options, certificates with expiry, DNSSEC with the DS record to copy
-- Caching: purge everything, or by URL, hostname, prefix or cache tag (up to 30 per purge), repeat a recent purge, development mode, cache and speed settings
-- Redirects: simple host or path redirects (Cloudflare single redirects); other rules are shown read-only
-- Security: Under Attack mode, security level, Browser Integrity Check, email address obfuscation and hotlink protection. IP Access Rules (allow, block, managed, interactive or JS challenge for an IP, IP range, ASN or country). Bot Fight Mode on Free plans (higher plans get a note and a link, since they use Super Bot Fight Mode). The last 24 hours of security events: action, what triggered it, country, IP, path and time.
-- Custom WAF rules under Security: create or edit simple Block and Managed Challenge rules with Cloudflare expressions or the condition builder. Regex requires Business or Enterprise.
-- Tunnels (home → Tunnels, read only): Cloudflare Tunnels per account with status, connectors and public hostnames, linked to their DNS records
-- Overview: interactive hourly (last 24 complete hours) and daily (7 or 30 days including today) UTC charts for requests, bandwidth, page views and threats, cache performance, nameservers, pausing Cloudflare, and the latest changes made through this app
-- Audit log (home → Audit log): every change made through the app or the MCP server, including connection and template changes. Filter by domain, type, source, connection and time, search the text, page back through history and export the filtered log as CSV.
-- Accessibility: works with a keyboard and screen readers (labelled sheets that keep focus, live announcements, switches and headings exposed as such, a skip link), honours reduced motion and forced colors, and the main pages pass axe checks in every design, light and dark.
+**Everyday domain work**
 
-When a feature needs a token permission the token doesn't have, it shows "Missing permission: …" with the permission to add, and the rest of the app keeps working.
+- **DNS records.** Add, edit, duplicate and delete records, and turn the orange cloud on or off. Filter by type or proxy status, select several records to change at once, and import or export BIND zone files.
+- **Caching.** Purge everything, or purge by URL, hostname, prefix or cache tag. Recent purges can be repeated with one tap. Development mode and the common speed settings are here too.
+- **SSL/TLS.** Encryption mode, HTTPS options, certificates and when they expire, and DNSSEC with the DS record ready to copy.
+- **Redirects.** Simple host and path redirects (Cloudflare single redirects).
+- **Overview.** Requests, bandwidth, page views and threats for the last 24 hours, 7 days or 30 days, with charts you can drag to inspect.
 
-Live at https://soheab.com/private/cf/, owner only (Caddy `forward_auth` to soheab.com's `/private/nav`).
+**Security**
 
-## How it runs
+- Under Attack mode, security level, Browser Integrity Check and Bot Fight Mode.
+- IP access rules: allow, block or challenge an IP, a range, a network (ASN) or a country.
+- Custom WAF rules with a simple condition builder.
+- Security events from the last 24 hours. Tap one to see the rule that fired, the visitor's IP, country, network, user agent and Ray ID, then block or challenge that IP right there.
 
-- Litestar app on 127.0.0.1:8806, user service `cf-dash.service`. Caddy route: `~/.config/caddy/sites/soheab.com/private/cf.caddy`.
-- Settings: `~/.config/cf-dash/config.toml` (database DSN, encryption key, optional OAuth client).
-- Postgres database `cf_dash`. Tables are created on start, and columns added in later versions are added on start too (no manual migration). `connection` holds the Cloudflare credentials, encrypted with `secret_key`. `zone_link` remembers which connection owns each zone and which zones are pinned. `change` is the audit log. `dns_template` and `recent_purge` back templates and repeat purges.
-- Calls to Cloudflare are rate limited per connection (about 4 per second, at most 6 at once) and retried once after a 429.
-- The frontend is plain JS in `static/`, no build step. After a frontend change, bump `CACHE` in `static/sw.js`.
+**Across all your domains**
 
-## Connecting Cloudflare
+- **Several Cloudflare accounts at once**, each with its own API token or "Sign in with Cloudflare".
+- **Search** finds domains and also DNS records in every domain you have.
+- **Bulk tools** add records to many domains, find and replace record content with a preview first, and save DNS templates you can reuse.
+- **Quick actions** on each domain: pin it to the top, purge, Under Attack mode, development mode, pause Cloudflare, domain info and its audit log.
+- **Domain info** shows the registrar, registration and expiry dates (from public RDAP data), whether the name servers really point to Cloudflare, mail records (MX, SPF, DMARC) and the HTTPS settings in one place.
+- **Tunnels.** See your Cloudflare Tunnels, their connectors and public hostnames (read only).
+- **Cloudflare status.** A cloud icon in the header shows whether Cloudflare is having problems. Tap it for active incidents, planned maintenance, every data center's status and recent incidents.
+- **Audit log.** Every change made through cf-dash is recorded: what changed, when, and whether it came from the app or the MCP server. Filter it, search it and export it as CSV.
 
-Either:
+**Make it yours**
 
-1. **API token.** The connect screen links to Cloudflare's token page with these permissions filled in: Zone edit, DNS edit, Zone Settings edit, Cache Purge, Analytics read, SSL and Certificates read, and Firewall Services edit (IP Access Rules). Some can't be pre-filled by the link, so add them by hand for the features that need them:
-   - Zone → Single Redirect → Edit: redirects
-   - Zone → Zone WAF → Edit: custom WAF rules
-   - Zone → Bot Management → Edit: Bot Fight Mode
-   - Account → Cloudflare Tunnel → Read: tunnels
+- Three designs: Material 3, Liquid Glass and Classic.
+- Light, dark or follow the system.
+- Color palettes for Material 3, or pick any color you like.
+- Text size from 75% to 175%, and wallpapers (including your own photo).
+- Pinch zoom is off by default so it feels like an app. One switch turns it back on.
 
-   Paste the token and it's checked before it's saved. Add more connections from Settings → Connection.
-2. **Sign in with Cloudflare (OAuth).** Create a client under Manage Account → OAuth clients, as a server-side app (authorization code, `client_secret_post`) with redirect URL `https://soheab.com/private/cf/oauth/callback`. Put `client_id`, `client_secret` and `scopes` in the `[oauth]` table of the config. Scope ids come from `GET /client/v4/oauth/scopes`. Then restart: `systemctl --user restart cf-dash`.
+**Accessible.** Works with a keyboard and screen readers, respects reduced motion and high contrast settings, and is checked with axe in every design, light and dark.
 
-Writes need the `X-CF-Dash: 1` header, so other sites can't post forms to the API.
+**For AI assistants.** An optional MCP server lets assistants like Claude manage DNS and the cache through the same stored connections, with every change in the audit log.
 
-## Config
+<p>
+  <img src="docs/images/dns.png" width="200" alt="DNS records in dark mode">
+  <img src="docs/images/info.png" width="200" alt="Domain info sheet">
+  <img src="docs/images/status.png" width="200" alt="Cloudflare status page">
+  <img src="docs/images/settings.png" width="200" alt="Settings with palettes, text size and zoom">
+</p>
 
-`~/.config/cf-dash/config.toml`:
+## Before you start: there is no login
+
+cf-dash has **no login screen of its own**. Anyone who can reach it can change your DNS. That's on purpose: you probably already have a way to protect your self-hosted apps, and a second login would just get in the way.
+
+So never expose it directly to the internet. Put it behind something that asks who you are first:
+
+- [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) (free for small teams, and fitting for a Cloudflare app)
+- [Authelia](https://www.authelia.com/), [Authentik](https://goauthentik.io/) or another single sign-on proxy
+- [Tailscale](https://tailscale.com/), so it's only reachable on your private network
+- At the very least, Caddy's `basic_auth` or nginx's `auth_basic`
+
+The Docker setup below only listens on `127.0.0.1` for this reason.
+
+## Install with Docker (recommended)
+
+You need Docker with Compose.
+
+```sh
+git clone https://github.com/soheab-com/cf-dash.git
+cd cf-dash
+cp .env.example .env
+```
+
+Open `.env` and fill in two values. Each one can be any long random string, for example from `openssl rand -base64 32`:
+
+```sh
+POSTGRES_PASSWORD=...
+CF_DASH_SECRET_KEY=...
+```
+
+Then start it:
+
+```sh
+docker compose up -d
+```
+
+cf-dash is now running on `http://127.0.0.1:8806` with its own Postgres database. Put your reverse proxy in front of it (see below), open it on your phone, and connect your Cloudflare account.
+
+> [!IMPORTANT]
+> Back up `CF_DASH_SECRET_KEY`. It encrypts the Cloudflare credentials in the database. If you lose it or change it, saved connections can't be read and you'll have to add them again.
+
+To update later:
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+The database updates itself on start. There are no migrations to run.
+
+### Reverse proxy example
+
+With [Caddy](https://caddyserver.com/) and basic auth:
+
+```caddy
+dash.example.com {
+	basic_auth {
+		# Make a hash with: caddy hash-password
+		you $2a$14$...
+	}
+	reverse_proxy 127.0.0.1:8806
+}
+```
+
+cf-dash also works under a path, such as `example.com/cf/`. Strip the prefix in your proxy (Caddy's `handle_path /cf/*`) and set `CF_DASH_ORIGIN=https://example.com/cf`.
+
+To install it on your phone, open it in Safari or Chrome and choose "Add to Home Screen".
+
+## Connect Cloudflare
+
+The first screen asks for a connection. You can add more later under Settings → Connection.
+
+### Option 1: an API token (easiest)
+
+The connect screen has a link that opens Cloudflare's token page with most permissions filled in:
+
+| Permission | Used for |
+| --- | --- |
+| Zone → Zone → Edit | listing domains, pausing |
+| Zone → DNS → Edit | DNS records |
+| Zone → Zone Settings → Edit | SSL, caching and security settings |
+| Zone → Cache Purge → Purge | purging |
+| Zone → Analytics → Read | overview charts and security events |
+| Zone → SSL and Certificates → Read | certificates |
+| Zone → Firewall Services → Edit | IP access rules |
+
+Cloudflare's link can't pre-fill these, so add them by hand if you want the feature:
+
+| Permission | Used for |
+| --- | --- |
+| Zone → Single Redirect → Edit | redirects |
+| Zone → Zone WAF → Edit | custom WAF rules |
+| Zone → Bot Management → Edit | Bot Fight Mode |
+| Account → Cloudflare Tunnel → Read | tunnels |
+
+Leave out anything you don't need. If a page needs a permission your token doesn't have, it says which one, and the rest of the app keeps working.
+
+### Option 2: Sign in with Cloudflare (OAuth)
+
+1. In the Cloudflare dashboard, go to Manage Account → OAuth clients and create a server-side app (authorization code flow, `client_secret_post`).
+2. Set the redirect URL to `https://your-cf-dash-address/oauth/callback`.
+3. Put the client ID, secret and scopes in `.env`, and make sure `CF_DASH_ORIGIN` is the address you open cf-dash at:
+
+   ```sh
+   CF_DASH_ORIGIN=https://dash.example.com
+   CF_DASH_OAUTH_CLIENT_ID=...
+   CF_DASH_OAUTH_CLIENT_SECRET=...
+   CF_DASH_OAUTH_SCOPES=zone:read dns_records:edit ...
+   ```
+
+   You can list the available scope IDs with `GET https://api.cloudflare.com/client/v4/oauth/scopes`.
+4. Run `docker compose up -d` again. A "Sign in with Cloudflare" button appears on the connect screen.
+
+## Settings
+
+Everything can be set with environment variables, a `config.toml` file, or both. Environment variables win.
+
+| Environment variable | `config.toml` | Default | What it does |
+| --- | --- | --- | --- |
+| `CF_DASH_DSN` | `dsn` | (required) | Postgres address, e.g. `postgresql+asyncpg://user:pass@host/cf_dash` |
+| `CF_DASH_SECRET_KEY` | `secret_key` | (required) | Encrypts stored credentials. Keep it safe. |
+| `CF_DASH_ORIGIN` | `origin` | `http://localhost:8806` | The address you open cf-dash at, without a trailing slash. Needed for OAuth. |
+| `CF_DASH_HOST` | `host` | `127.0.0.1` | Address to listen on |
+| `CF_DASH_PORT` | `port` | `8806` | Port to listen on |
+| `CF_DASH_OAUTH_CLIENT_ID` | `oauth.client_id` | | OAuth client ID |
+| `CF_DASH_OAUTH_CLIENT_SECRET` | `oauth.client_secret` | | OAuth client secret |
+| `CF_DASH_OAUTH_SCOPES` | `oauth.scopes` | | Scopes, separated by spaces or commas |
+| `CF_DASH_MCP_ALLOW_DESTRUCTIVE` | `mcp.allow_destructive` | `false` | Let the MCP server delete records and purge whole zones |
+| `CF_DASH_CONFIG` | | `~/.config/cf-dash/config.toml` | Where to look for the config file |
+
+An example `config.toml`:
 
 ```toml
 dsn = "postgresql+asyncpg://localhost/cf_dash"
-secret_key = "…"              # encrypts stored credentials
-origin = "https://soheab.com/private/cf"
-host = "127.0.0.1"
-port = 8806
+secret_key = "a long random string"
+origin = "https://dash.example.com"
 
-[oauth]                       # optional, for "Sign in with Cloudflare"
+[oauth]
 client_id = ""
 client_secret = ""
 scopes = []
 
-[mcp]                         # optional, for cf-dash-mcp
-allow_destructive = false     # true allows delete_record and purging a whole zone
-```
-
-## MCP server
-
-`cf-dash-mcp` is an MCP server over stdio, so AI assistants on this machine can manage DNS and cache. It reads the same `config.toml`, database and stored connections as the web app, so connect Cloudflare in the web app first. Every write it makes is logged in `change` with source `mcp` and shows up in the app's activity.
-
-Tools:
-
-- `list_zones`: every zone across the connections
-- `list_records`: a zone's DNS records, optionally filtered by type or name
-- `add_record`, `edit_record`: add or change a record (names can be `www`, `@` or the full name)
-- `set_proxy`: turn the orange cloud on or off
-- `purge_cache`: purge up to 30 URLs, hostnames, prefixes or cache tags
-- `delete_record` and `purge_cache` with `everything: true`: only when destructive tools are allowed
-
-Destructive tools are off by default. To allow them, add this to `config.toml`:
-
-```toml
 [mcp]
-allow_destructive = true
+allow_destructive = false
 ```
 
-Zones can be given by name (`example.com`) or id. The server keeps its own short caches, so the web app may show a change made through MCP up to a minute late. Refresh to see it at once.
+## Install without Docker
 
-Setup for Claude Code (from any directory):
+You need Python 3.13, [uv](https://docs.astral.sh/uv/) and PostgreSQL.
 
 ```sh
+git clone https://github.com/soheab-com/cf-dash.git
+cd cf-dash
+uv sync
+createdb cf_dash
+mkdir -p ~/.config/cf-dash
+```
+
+Write `~/.config/cf-dash/config.toml` with at least `dsn` and `secret_key` (see above), then run:
+
+```sh
+uv run cf-dash
+```
+
+To keep it running, a systemd user service works well (`~/.config/systemd/user/cf-dash.service`):
+
+```ini
+[Unit]
+Description=cf-dash
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/cf-dash
+ExecStart=%h/cf-dash/.venv/bin/cf-dash
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now cf-dash`. Run `loginctl enable-linger` once so it keeps running after you log out.
+
+## MCP server for AI assistants
+
+`cf-dash-mcp` is an [MCP](https://modelcontextprotocol.io/) server that runs over stdio. It uses the connections you already added in the web app, so connect Cloudflare there first. Every change it makes shows up in the audit log, marked as coming from MCP.
+
+It can list domains and records, add and edit records, turn the proxy on or off, and purge specific URLs, hostnames, prefixes or tags. Deleting records and purging a whole domain are off unless you set `CF_DASH_MCP_ALLOW_DESTRUCTIVE=true`.
+
+With Claude Code:
+
+```sh
+# Docker install
+claude mcp add cf-dash -- docker compose -f /path/to/cf-dash/compose.yaml exec -T app cf-dash-mcp
+
+# Install without Docker
 claude mcp add cf-dash -- /path/to/cf-dash/.venv/bin/cf-dash-mcp
 ```
 
-Other clients that take a JSON config:
+For other clients that take a JSON config:
 
 ```json
 {
@@ -108,8 +261,42 @@ Other clients that take a JSON config:
 }
 ```
 
-Run `uv sync` in the project first so the `cf-dash-mcp` script exists. Set `CF_DASH_CONFIG` in the server's environment to use a config file other than `~/.config/cf-dash/config.toml`.
+## Backups
 
-## Tests
+Two things matter:
 
-`uv run pytest` runs against a fake Cloudflare and the `cf_dash_test` database (`createdb cf_dash_test` once).
+- **The database.** With Docker: `docker compose exec db pg_dump -U cf_dash cf_dash > cf-dash.sql`
+- **`CF_DASH_SECRET_KEY`.** Without it, the saved connections in a backup can't be read.
+
+Your appearance settings live in each browser, not on the server.
+
+## How it works
+
+- The backend is [Litestar](https://litestar.dev/) on Python 3.13, with PostgreSQL. Tables are created and updated automatically on start.
+- Every call to Cloudflare goes through the server. The browser never sees your token.
+- Calls are rate limited per connection (about 4 per second) and retried once if Cloudflare says to slow down.
+- Every write is logged to the audit log and needs an `X-CF-Dash: 1` header, so other websites can't trigger changes from your browser.
+- The frontend is plain JavaScript with no build step. A service worker caches it so it opens instantly.
+- Cloudflare's status comes from the public [cloudflarestatus.com API](https://www.cloudflarestatus.com/api), and registration details from [RDAP](https://rdap.org/). Neither needs a token.
+
+## Development
+
+```sh
+uv sync
+createdb cf_dash_test
+uv run pytest          # runs against a fake Cloudflare, nothing real is touched
+uv run ruff check
+uv run pyright
+```
+
+Tests use the `cf_dash_test` database by default. Point them somewhere else with `CF_DASH_TEST_DSN`.
+
+After changing anything in `static/`, bump `CACHE` in `static/sw.js` so browsers pick up the new files.
+
+## Credits
+
+- Liquid Glass uses the [Liquid Glass Navbar](https://github.com/soheab-com/liquid-glass-navbar/tree/8151d736f801d3b3ea2880a54657630884ff76ef) build in `static/vendor/navbar`, under the MPL-2.0 license included there.
+- [Roboto Flex](https://fonts.google.com/specimen/Roboto+Flex) is served locally under the SIL Open Font License.
+- Wallpapers from Unsplash: [Lake](https://images.unsplash.com/photo-1470770841072-f978cf4d019e), [Summit](https://images.unsplash.com/photo-1464822759023-fed622ff2c3b) and [Mist](https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05).
+
+cf-dash is not affiliated with Cloudflare.
