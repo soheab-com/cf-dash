@@ -83,6 +83,35 @@ const state = {
   days: 7,
 };
 
+// Remember where the user was (filters, sub-tabs, open sheet or settings, scroll) across reloads of this tab.
+const UI_KEY = "cf-dash.ui";
+let openedSheet = null; // { kind, zone } for sheets that can be reopened after a reload
+const savedUi = (() => {
+  try { return JSON.parse(sessionStorage.getItem(UI_KEY)) || {}; } catch { return {}; }
+})();
+for (const key of ["zoneConn", "securityTab", "days"]) if (savedUi[key] != null) state[key] = savedUi[key];
+if (savedUi.dnsFilter?.zone) state.dnsFilter = savedUi.dnsFilter;
+addEventListener("pagehide", () => {
+  const looks = document.querySelector("#looks");
+  const ui = {
+    hash: location.hash,
+    zoneConn: state.zoneConn, securityTab: state.securityTab, days: state.days, dnsFilter: state.dnsFilter,
+    scroll: scrollY,
+    sheet: openedSheet,
+    settings: looks?.open ? looks.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("aria-controls") || "design" : null,
+  };
+  try { sessionStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch { /* Storage may be disabled. */ }
+});
+
+async function restoreUi() {
+  if (savedUi.hash !== location.hash) return;
+  if (savedUi.scroll) scrollTo(0, savedUi.scroll);
+  const z = savedUi.sheet && (state.zone[savedUi.sheet.zone] || state.zones?.find((x) => x.id === savedUi.sheet.zone));
+  if (z && savedUi.sheet.kind === "quick") quickActions(z, () => render());
+  else if (z && savedUi.sheet.kind === "info") domainInfo(z, await loadSettings(z).catch(() => ({})));
+  else if (savedUi.settings) openSettings(savedUi.settings);
+}
+
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else render(); };
 addEventListener("hashchange", () => render());
 
@@ -435,6 +464,7 @@ async function quickActions(z, onDone) {
   openSheet(`<h2 id="sheet-title">${esc(z.name)}</h2>
     <div class="form"><p class="hint" style="margin:-6px 0 4px">Quick actions</p>
     <div id="qa" aria-busy="true">${loadingRows(4)}</div></div>`);
+  openedSheet = { kind: "quick", zone: z.id };
   const box = $("#qa");
   let s;
   try { s = await loadSettings(z); } catch (err) { s = {}; if (err.name === "AbortError") return; }
@@ -1922,6 +1952,7 @@ function domainInfo(z, s = {}) {
       </dl>
       <a class="btn block" href="https://dash.cloudflare.com/${esc(z.account?.id || "")}/${esc(z.name)}" target="_blank" rel="noopener">${ICONS.ext} Open on Cloudflare<span class="visually-hidden"> (opens in a new tab)</span></a>
     </div>`);
+  openedSheet = { kind: "info", zone: z.id };
   const box = sheet.querySelector(".domain-info");
   box.onclick = (e) => {
     const copy = e.target.closest("[data-copy]");
@@ -2667,6 +2698,7 @@ async function submitSheet(button, write, update) {
 
 let sheetTimer, sheetFrame, previousFocus, onSheetClose;
 function openSheet(html) {
+  openedSheet = null;
   clearTimeout(sheetTimer);
   cancelAnimationFrame(sheetFrame);
   if (!sheet.contains(document.activeElement)) previousFocus = document.activeElement;
@@ -2712,6 +2744,7 @@ function setBackgroundInert(on) {
 
 function closeSheet(dragged = false) {
   if (sheet.hidden) return;
+  openedSheet = null;
   cancelAnimationFrame(sheetFrame);
   clearTimeout(sheetTimer);
   sheet.classList.remove("open");
@@ -2905,7 +2938,7 @@ function toast(msg, error = false) {
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => {});
-render();
+render().then(restoreUi);
 
 function editableRule(rule) {
   return ["block", "managed_challenge"].includes(rule.action) && !rule.action_parameters;
