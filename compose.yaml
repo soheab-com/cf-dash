@@ -1,0 +1,39 @@
+# cf-dash with its own Postgres. Copy .env.example to .env, fill it in, then:
+#   docker compose up -d
+# The app listens on 127.0.0.1:8806 only. It has no login of its own, so put it
+# behind a reverse proxy with authentication before exposing it (see the README).
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8806:8806"
+    environment:
+      CF_DASH_DSN: postgresql+asyncpg://cf_dash:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db/cf_dash
+      CF_DASH_SECRET_KEY: ${CF_DASH_SECRET_KEY:?set CF_DASH_SECRET_KEY in .env}
+      CF_DASH_ORIGIN: ${CF_DASH_ORIGIN:-http://localhost:8806}
+      CF_DASH_OAUTH_CLIENT_ID: ${CF_DASH_OAUTH_CLIENT_ID:-}
+      CF_DASH_OAUTH_CLIENT_SECRET: ${CF_DASH_OAUTH_CLIENT_SECRET:-}
+      CF_DASH_OAUTH_SCOPES: ${CF_DASH_OAUTH_SCOPES:-}
+      CF_DASH_MCP_ALLOW_DESTRUCTIVE: ${CF_DASH_MCP_ALLOW_DESTRUCTIVE:-false}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cf_dash
+      POSTGRES_DB: cf_dash
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cf_dash -d cf_dash"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  db:

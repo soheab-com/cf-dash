@@ -1,8 +1,7 @@
 """Cloudflare domain manager.
 
-Runs on 127.0.0.1 behind Caddy, which strips /private/cf and only lets the owner
-through (soheab.com's /private/nav check). Cloudflare credentials stay on the server,
-encrypted in Postgres.
+The web app has no login of its own: run it behind a reverse proxy that only lets you in.
+Cloudflare credentials stay on the server, encrypted in Postgres.
 """
 
 from __future__ import annotations
