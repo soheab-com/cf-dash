@@ -60,6 +60,8 @@ RECORD = {
 }
 
 _ZONE_PATH = re.compile(r"^/zones/(?P<zone>[0-9a-f]{32})(?P<rest>/.*)?$")
+_ACCOUNT_PATH = re.compile(r"^/accounts/(?P<account>[0-9a-f]{32})(?P<rest>/.*)?$")
+TUNNEL = "7e57" * 8
 
 
 class FakeCloudflare:
@@ -78,6 +80,37 @@ class FakeCloudflare:
         self.deny: dict[str, set[str]] = {}
         self.broken: set[tuple[str, str]] = set()
         self.counter = 0
+        self.tunnels = {
+            ACCOUNT: [
+                {
+                    "id": TUNNEL,
+                    "name": "home-lab",
+                    "status": "degraded",
+                    "remote_config": True,
+                    "connections": [
+                        {
+                            "colo_name": "ams01",
+                            "client_id": "c1",
+                            "client_version": "2026.9.0",
+                            "origin_ip": "198.51.100.2",
+                        },
+                        {
+                            "colo_name": "fra02",
+                            "client_id": "c1",
+                            "client_version": "2026.9.0",
+                            "origin_ip": "198.51.100.2",
+                        },
+                    ],
+                }
+            ],
+            ACCOUNT2: [],
+        }
+        self.tunnel_config = {
+            "ingress": [
+                {"hostname": "app.example.com", "service": "http://localhost:8080"},
+                {"service": "http_status:404"},
+            ]
+        }
 
     def new_id(self):
         self.counter += 1
@@ -110,6 +143,16 @@ class FakeCloudflare:
         if (method, path) == ("GET", "/zones"):
             visible = [self.zones[z] for z in self.tokens[token]]
             return ok(visible, result_info={"page": 1, "total_pages": 1})
+        m = _ACCOUNT_PATH.match(path)
+        if m:
+            account, rest = m["account"], m["rest"] or ""
+            mine = {self.zones[z]["account"]["id"] for z in self.tokens[token]}
+            if account not in mine or self.denied(token, "tunnel"):
+                return fail(403, "Authentication error")
+            if (method, rest) == ("GET", "/cfd_tunnel"):
+                return ok(self.tunnels[account], result_info={"page": 1, "total_pages": 1})
+            if method == "GET" and rest.endswith("/configurations"):
+                return ok({"tunnel_id": TUNNEL, "config": self.tunnel_config, "source": "cloudflare"})
         m = _ZONE_PATH.match(path)
         if m:
             zone_id, rest = m["zone"], m["rest"] or ""

@@ -18,6 +18,7 @@ const ICONS = {
   copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  tunnel: '<svg viewBox="0 0 24 24"><path d="M3 20V11a9 9 0 0 1 18 0v9M7 20v-8a5 5 0 0 1 10 0v8M3 20h18"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
 };
 const LOGO = '<svg viewBox="0 0 512 512"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbad41"/><stop offset="1" stop-color="#f6821f"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#lg)"/><path fill="#fff" d="M150 330h222a52 52 0 0 0 6-103.6A84 84 0 0 0 220 198a62 62 0 0 0-92 58 38 38 0 0 0 22 74z"/></svg>';
@@ -158,6 +159,7 @@ async function render(refresh = false) {
     const replace = route.match(/^#\/token\/(\d+)$/);
     if (!state.connection.connected || route === "#/token" || replace) renderConnect(replace ? +replace[1] : null);
     else if (route.startsWith("#/tools")) await renderTools(route.split("/")[2]);
+    else if (route === "#/tunnels") await renderTunnels(refresh);
     else if (page === "zone" && zoneId) await renderZone(zoneId, section, keep);
     else await renderZones(refresh);
     if (signal.aborted) return;
@@ -211,7 +213,7 @@ function renderConnect(replaceId = null) {
       <div class="or">or use an API token</div>` : `<h2 class="section-title">Use an API token</h2>`}
     <ol class="card steps">
       <li class="step"><div>
-        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zones, DNS, zone settings, cache purge, analytics and certificates. Add these by hand for the matching features: Zone → Single Redirect → Edit (redirects), Zone → Zone WAF → Edit (custom rules).</span></p>
+        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zones, DNS, zone settings, cache purge, analytics and certificates. Add these by hand for the matching features: Zone → Single Redirect → Edit (redirects), Zone → Zone WAF → Edit (custom rules), Account → Cloudflare Tunnel → Read (tunnels).</span></p>
         <a class="btn" href="${esc(c.token_url)}" target="_blank" rel="noopener">${ICONS.ext} Create token on Cloudflare<span class="visually-hidden"> (opens in a new tab)</span></a>
       </div></li>
       <li class="step"><div>
@@ -298,6 +300,7 @@ async function renderZones(refresh = false) {
     </section>
     <div class="actions" style="padding:16px 0">
       <a class="btn" href="#/tools">${ICONS.dns} Bulk tools</a>
+      <a class="btn" href="#/tunnels">${ICONS.tunnel} Tunnels</a>
       <button class="btn" id="settings-btn">${ICONS.gear} Connections</button>
     </div>`;
   const draw = () => {
@@ -1422,6 +1425,50 @@ async function zoneSecurity(z) {
     else if (e.target.isConnected) zoneSecurity(z);
   };
   bindSettings(z);
+}
+
+// ---------- tunnels ----------
+
+const TUNNEL_STATUS = {
+  healthy: ["good", "Healthy"], degraded: ["warn", "Degraded"], down: ["bad", "Down"], inactive: ["", "Inactive"],
+};
+
+async function renderTunnels(refresh = false) {
+  setHeader("Tunnels", "Cloudflare Tunnel · read only", true);
+  hideTabs();
+  $("#refresh").hidden = false;
+  const data = await api(`tunnels${refresh ? "?refresh=true" : ""}`);
+  const many = connectionCount() > 1;
+  view.innerHTML = data.accounts.map(a => `
+    <h2 class="section-title">${esc(a.account_name)}${many ? ` <small>· ${esc(a.connection_label)}</small>` : ""}</h2>
+    ${a.missing_permission ? missingPermission(a.missing_permission, "Listing this account's tunnels")
+      : a.error ? `<div class="card notice" role="alert">Couldn't load tunnels: ${esc(a.error)}</div>`
+      : a.tunnels.length ? `<ul class="card list tunnels">${a.tunnels.map(tunnelItem).join("")}</ul>`
+      : '<div class="card empty">No tunnels in this account</div>'}`).join("")
+    || '<div class="card empty">No accounts to look in</div>';
+}
+
+function tunnelItem(t) {
+  const [tone, label] = TUNNEL_STATUS[t.status] || ["", t.status];
+  return `<li class="tunnel">
+    <div class="tunnel-head"><b>${esc(t.name)}</b><span class="badge ${tone}">${esc(label)}</span></div>
+    <p>${t.connectors.length ? t.connectors.map(c => `${esc(c.version || "cloudflared")} · ${esc(c.colos.join(", "))}`).join("<br>") : "No connectors running"}</p>
+    <p class="hint">${t.remotely_managed ? "Managed on Cloudflare" : "Managed on the server (hostnames from DNS)"} · ${t.connectors.length} connector${t.connectors.length === 1 ? "" : "s"}</p>
+    ${t.hostnames.length ? `<ul class="hostnames" aria-label="Public hostnames of ${esc(t.name)}">${t.hostnames.map(h => `<li>
+      ${h.zone_id && h.record_id ? `<a href="#/zone/${h.zone_id}/dns/${h.record_id}">` : "<span>"}
+        <b>${esc(h.hostname)}${h.path ? esc(h.path) : ""}</b>
+        <small>${h.service ? `→ ${esc(h.service)}` : ""}${h.zone_id ? (h.record_id ? (h.routed ? " · DNS record" : " · DNS record points elsewhere") : " · no DNS record") : " · zone not connected"}</small>
+      ${h.zone_id && h.record_id ? `${ICONS.chev}</a>` : "</span>"}</li>`).join("")}</ul>` : ""}
+  </li>`;
+}
+
+// Shared "missing permission: X" state, like the WAF rules section.
+function missingPermission(permission, purpose) {
+  return `<div class="card notice missing" role="note">
+    <b>Missing permission: ${esc(permission)}</b>
+    <span>${esc(purpose)} needs this permission on your API token. Edit the token on Cloudflare, add it, then refresh.</span>
+    <a class="btn" href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">${ICONS.ext} Edit tokens on Cloudflare<span class="visually-hidden"> (opens in a new tab)</span></a>
+  </div>`;
 }
 
 // ---------- tools: work across domains ----------

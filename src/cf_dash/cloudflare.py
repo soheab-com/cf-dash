@@ -255,6 +255,43 @@ class OAuthTokens(msgspec.Struct):
     scope: str | None = None
 
 
+# ---------- tunnels ----------
+
+
+class TunnelConnection(msgspec.Struct, kw_only=True):
+    colo_name: str = ""
+    client_id: str = ""
+    client_version: str = ""
+    opened_at: str | None = None
+    origin_ip: str = ""
+    is_pending_reconnect: bool = False
+
+
+class Tunnel(msgspec.Struct, kw_only=True):
+    id: str
+    name: str
+    status: str = "inactive"
+    created_at: str | None = None
+    conns_active_at: str | None = None
+    remote_config: bool = False
+    connections: list[TunnelConnection] = []
+
+
+class IngressRule(msgspec.Struct, kw_only=True):
+    service: str = ""
+    hostname: str | None = None
+    path: str | None = None
+
+
+class TunnelConfigBody(msgspec.Struct, kw_only=True):
+    ingress: list[IngressRule] = []
+
+
+class TunnelConfig(msgspec.Struct, kw_only=True):
+    config: TunnelConfigBody | None = None
+    source: str = ""
+
+
 # ---------- analytics ----------
 
 
@@ -513,6 +550,13 @@ class Cloudflare:
         return (
             await self.call("PUT", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset, json=body)
         ).rules
+
+    # tunnels (account level)
+    async def tunnels(self, account_id: str) -> list[Tunnel]:
+        return await self.paged(f"/accounts/{account_id}/cfd_tunnel", Tunnel, {"is_deleted": "false"})
+
+    async def tunnel_config(self, account_id: str, tunnel_id: str) -> TunnelConfig:
+        return await self.call("GET", f"/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations", TunnelConfig)
 
     # tokens
     async def verify_token(self) -> TokenStatus:
