@@ -6,10 +6,6 @@ Ideas for what comes next, in no particular order. Nothing here is promised or s
 
 Open the app and browse your domains, DNS records and recent data without a connection, and see clearly what's out of date.
 
-## Demo
-
-A public demo with sample domains, so people can try cf-dash before hosting it.
-
 ## Alerts
 
 Notifications for things worth knowing about, such as a domain about to expire, a certificate nearing its renewal date, a spike in security events, or a Cloudflare incident that affects your data centers.

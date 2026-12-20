@@ -1,0 +1,22 @@
+/* The demo strip above the header. Uses the app's own colours so it fits every design and scheme. */
+.demo-banner {
+  position: relative; z-index: 11;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 14px;
+  padding: calc(7px + var(--safe-t)) 16px 7px;
+  background: var(--orange-soft);
+  color: var(--text);
+  font-size: 0.8125rem; line-height: 1.35;
+  text-align: center;
+}
+.demo-banner p { margin: 0; }
+.demo-banner b { color: var(--orange-text); }
+.demo-actions { display: flex; gap: 6px; align-items: center; }
+.demo-banner button, .demo-banner a {
+  min-height: 32px; padding: 4px 12px;
+  display: inline-flex; align-items: center;
+  border: 1px solid color-mix(in srgb, var(--orange-text) 35%, transparent); border-radius: 999px;
+  background: transparent; color: var(--orange-text);
+  font-size: inherit; font-weight: 600; text-decoration: none;
+}
+.demo-banner button:active, .demo-banner a:active { background: color-mix(in srgb, var(--orange) 15%, transparent); }
+.demo-banner :focus-visible { outline: 2px solid var(--orange-text); outline-offset: 2px; }

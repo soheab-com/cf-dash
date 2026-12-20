@@ -4,6 +4,8 @@ A phone-first app for managing your Cloudflare domains. Edit DNS, purge the cach
 
 You host it yourself. Your Cloudflare tokens stay on your server, encrypted in your own database.
 
+**[Try the demo](https://soheab.com/cf-dash/demo/)** with sample domains. It runs entirely in your browser: nothing is sent anywhere, and your changes stay on your device until you press Reset.
+
 ![cf-dash on three phones: the domain list, a domain's traffic overview, and a security event](docs/images/hero.png)
 
 ## What it does
@@ -292,6 +294,15 @@ uv run pyright
 Tests use the `cf_dash_test` database by default. Point them somewhere else with `CF_DASH_TEST_DSN`.
 
 After changing anything in `static/`, bump `CACHE` in `static/sw.js` so browsers pick up the new files.
+
+### The demo
+
+`demo/` builds a static copy of the app that needs no server. `demo/src/` fakes the API in the browser with sample data and keeps each visitor's changes in localStorage. It mirrors the routes in `src/cf_dash/routes`, so when you change a route, change it there too.
+
+```sh
+python demo/build.py           # writes demo/dist, serve it with any static file server
+node demo/check.mjs            # opens every screen with Playwright and runs the main flows
+```
 
 ## Plans
 
