@@ -413,3 +413,16 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
 .tool-tabs .chip { white-space: nowrap; padding-inline: 4px; }
 .search.compact { min-width: 0; }
 .picker-tools .chip { flex: none; }
+
+/* Templates */
+.template { padding: 14px 16px; }
+.template-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.template-head b { font-size: 16px; overflow-wrap: anywhere; }
+.template p { margin: 4px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.template .template-preview { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.template-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+.template-actions .btn { height: 40px; min-height: 40px; padding: 0 6px; font-size: 14px; }
+.plan-zone { font-size: 15px; margin: 16px 4px 8px; }
+.bulk-head > span { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.bulk-head .chip { min-height: 36px; }
+.diff del + del { margin-top: 2px; }

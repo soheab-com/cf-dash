@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from advanced_alchemy.base import BigIntAuditBase, orm_registry
 from advanced_alchemy.types import DateTimeUTC, EncryptedString
 from sqlalchemy import BigInteger, Boolean, ForeignKey, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .config import get_settings
 
-__all__ = ["Change", "Connection", "ZoneLink", "orm_registry"]
+__all__ = ["Change", "Connection", "DnsTemplate", "ZoneLink", "orm_registry"]
 
 
 def _key() -> str:
@@ -55,3 +56,13 @@ class Change(BigIntAuditBase):
     action: Mapped[str] = mapped_column(String(40))
     detail: Mapped[str] = mapped_column(String(2000))
     source: Mapped[str] = mapped_column(String(10), default="web")
+
+
+class DnsTemplate(BigIntAuditBase):
+    """A named set of records to add to zones, with optional {domain} and {sub} placeholders."""
+
+    __tablename__ = "dns_template"
+
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    description: Mapped[str] = mapped_column(String(500), default="")
+    records: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)

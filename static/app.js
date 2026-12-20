@@ -797,7 +797,8 @@ async function zoneDns(z) {
     </div>
     <div class="bulkbar" id="bulkbar" role="region" aria-label="Selected records" hidden>
       <div class="bulk-head"><b id="picked-count" role="status">0 selected</b>
-        <button class="chip" id="pick-all">Select all shown</button></div>
+        <span><button class="chip" id="pick-all">Select all shown</button>
+        <button class="chip" id="pick-template">Save as template</button></span></div>
       <div class="bulk-actions">
         <button class="btn" data-bulk="proxy-on">Proxy on</button>
         <button class="btn" data-bulk="proxy-off">DNS only</button>
@@ -812,7 +813,7 @@ async function zoneDns(z) {
     $("#select-mode").setAttribute("aria-pressed", selecting);
     $("#select-mode").textContent = selecting ? "Done" : "Select";
     $("#picked-count").textContent = `${picked.size} selected`;
-    for (const b of $("#bulkbar").querySelectorAll("[data-bulk]")) b.disabled = !picked.size;
+    for (const b of $("#bulkbar").querySelectorAll("[data-bulk], #pick-template")) b.disabled = !picked.size;
     const all = visible.length && visible.every(r => picked.has(r.id));
     $("#pick-all").textContent = all ? "Clear selection" : "Select all shown";
     view.classList.toggle("selecting", selecting);
@@ -863,6 +864,7 @@ async function zoneDns(z) {
     for (const r of visible) all ? picked.delete(r.id) : picked.add(r.id);
     draw();
   };
+  $("#pick-template").onclick = () => saveAsTemplate(z, records.filter(r => picked.has(r.id)));
   $("#dl").onchange = e => {
     const box = e.target.closest("[data-pick]");
     if (!box) return;
@@ -1598,8 +1600,191 @@ function toolReplace(panel, zones) {
   };
 }
 
-async function toolTemplates(panel) {
-  panel.innerHTML = '<div class="card empty">Templates arrive in the next step.</div>';
+// Starting points; check them against the provider's current instructions.
+const EXAMPLE_TEMPLATES = [
+  { name: "Fastmail MX + SPF + DKIM", description: "Mail hosted at Fastmail", records: [
+    { type: "MX", name: "@", content: "in1-smtp.messagingengine.com", priority: 10, ttl: 1 },
+    { type: "MX", name: "@", content: "in2-smtp.messagingengine.com", priority: 20, ttl: 1 },
+    { type: "TXT", name: "@", content: "v=spf1 include:spf.messagingengine.com ?all", ttl: 1 },
+    { type: "CNAME", name: "fm1._domainkey", content: "fm1.{domain}.dkim.fmhosted.com", ttl: 1, proxied: false },
+    { type: "CNAME", name: "fm2._domainkey", content: "fm2.{domain}.dkim.fmhosted.com", ttl: 1, proxied: false },
+    { type: "CNAME", name: "fm3._domainkey", content: "fm3.{domain}.dkim.fmhosted.com", ttl: 1, proxied: false },
+  ] },
+  { name: "Vercel", description: "Apex and www on Vercel", records: [
+    { type: "A", name: "@", content: "76.76.21.21", ttl: 1, proxied: false },
+    { type: "CNAME", name: "www", content: "cname.vercel-dns.com", ttl: 1, proxied: false },
+  ] },
+];
+
+async function toolTemplates(panel, zones) {
+  const templates = await api("templates");
+  const edit = state.templateEdit;
+  state.templateEdit = null;
+  if (edit) return templateEditor(panel, zones, edit === "new" ? null : edit);
+  const apply = state.templateApply && templates.find(t => t.id === state.templateApply);
+  state.templateApply = null;
+  if (apply) return templateApply(panel, zones, apply);
+  panel.innerHTML = `
+    <p class="hint">Save sets of records and add them to any domain. Use <code>{domain}</code> for the domain name and <code>{sub}</code> for a subdomain you pick when applying.</p>
+    <ul class="card list templates">${templates.map(t => `
+      <li class="template" data-id="${t.id}">
+        <div class="template-head"><b>${esc(t.name)}</b><span class="badge">${t.records.length} record${t.records.length === 1 ? "" : "s"}</span></div>
+        ${t.description ? `<p>${esc(t.description)}</p>` : ""}
+        <p class="template-preview">${t.records.slice(0, 4).map(r => `${esc(r.type)} ${esc(r.name)}`).join(" · ")}${t.records.length > 4 ? " …" : ""}</p>
+        <div class="template-actions">
+          <button class="btn primary" data-t="apply">Apply<span class="visually-hidden"> ${esc(t.name)}</span></button>
+          <button class="btn" data-t="edit">Edit<span class="visually-hidden"> ${esc(t.name)}</span></button>
+          <button class="btn danger" data-t="delete">Delete<span class="visually-hidden"> ${esc(t.name)}</span></button>
+        </div>
+      </li>`).join("") || '<li class="empty">No templates yet</li>'}</ul>
+    <div class="actions flush-x">
+      <button class="btn primary" id="tpl-new">${ICONS.plus} New template</button>
+      <button class="btn" id="tpl-import">${ICONS.upload} Import</button>
+      <a class="btn" href="api/templates/export" download>${ICONS.download} Export</a>
+    </div>
+    <input type="file" id="tpl-file" accept="application/json,.json" hidden>
+    <h2 class="section-title">Examples</h2>
+    <ul class="card list">${EXAMPLE_TEMPLATES.map((t, i) => `
+      <li class="row"><span class="label"><b>${esc(t.name)}</b><span>${esc(t.description)} · check the provider's current values</span></span>
+        <button class="btn" data-example="${i}" ${templates.some(x => x.name === t.name) ? "disabled" : ""}>Add<span class="visually-hidden"> ${esc(t.name)}</span></button></li>`).join("")}</ul>`;
+  const reload = () => toolTemplates(panel, zones);
+  panel.onclick = async e => {
+    const example = e.target.closest("[data-example]");
+    if (example) {
+      setBusy(example, true);
+      try { await api("templates", { method: "POST", body: EXAMPLE_TEMPLATES[+example.dataset.example] }); toast("Template added"); await reload(); }
+      catch (error) { toast(error.message, true); setBusy(example, false); }
+      return;
+    }
+    const button = e.target.closest("[data-t]");
+    if (!button) return;
+    const t = templates.find(x => x.id === +button.closest("[data-id]").dataset.id);
+    if (button.dataset.t === "apply") { state.templateApply = t.id; return reload(); }
+    if (button.dataset.t === "edit") { state.templateEdit = t; return reload(); }
+    if (!confirm(`Delete the template ${t.name}? Domains that used it keep their records.`)) return;
+    setBusy(button, true);
+    try { await api(`templates/${t.id}`, { method: "DELETE" }); toast("Template deleted"); await reload(); $("#tpl-new")?.focus(); }
+    catch (error) { toast(error.message, true); setBusy(button, false); }
+  };
+  $("#tpl-new").onclick = () => { state.templateEdit = "new"; reload(); };
+  $("#tpl-import").onclick = () => $("#tpl-file").click();
+  $("#tpl-file").onchange = async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const res = await api("templates/import", { method: "POST", body: Array.isArray(data) ? { templates: data } : data });
+      toast(`Imported: ${res.created} new, ${res.updated} replaced`);
+      await reload();
+    } catch (error) {
+      toast(error instanceof SyntaxError ? "That file isn't JSON" : error.message, true);
+    }
+  };
+}
+
+function templateEditor(panel, zones, t) {
+  const rows = t ? t.records.map(r => ({ ...r })) : [undefined];
+  panel.innerHTML = `
+    <h2 class="section-title" id="tpl-title" tabindex="-1">${t?.id ? `Edit ${esc(t.name)}` : "New template"}</h2>
+    <form class="card pad form flush" id="tpl-meta" autocomplete="off">
+      <label class="field"><span>Name</span><input name="name" required maxlength="100" value="${esc(t?.name || "")}" placeholder="Fastmail MX + SPF + DKIM"></label>
+      <label class="field"><span>Description</span><input name="description" maxlength="500" value="${esc(t?.description || "")}" placeholder="Optional"></label>
+    </form>
+    <p class="hint">Names: <code>@</code> for the domain, <code>mail</code>, <code>{sub}</code> or <code>{sub}.app</code>. Content can use <code>{domain}</code> and <code>{sub}</code>.</p>
+    <form id="drafts" class="card pad form flush" novalidate></form>
+    <div class="actions flush-x">
+      <button class="btn" id="draft-more">${ICONS.plus} Another record</button>
+      <button class="btn" id="tpl-cancel">Cancel</button>
+      <button class="btn primary" id="tpl-save">Save template</button>
+    </div>`;
+  const drafts = bindDrafts($("#drafts"), rows);
+  $("#tpl-title").focus();
+  $("#draft-more").onclick = () => drafts.add();
+  $("#tpl-cancel").onclick = () => toolTemplates(panel, zones);
+  $("#tpl-save").onclick = async e => {
+    const meta = $("#tpl-meta");
+    if (!meta.reportValidity() || !$("#drafts").reportValidity()) return;
+    const body = { name: meta.name.value.trim(), description: meta.description.value.trim(), records: readDrafts($("#drafts")) };
+    setBusy(e.currentTarget, true);
+    try {
+      await api(t?.id ? `templates/${t.id}` : "templates", { method: t?.id ? "PUT" : "POST", body });
+      toast("Template saved");
+      await toolTemplates(panel, zones);
+    } catch (error) { toast(error.message, true); setBusy(e.currentTarget, false); }
+  };
+}
+
+const PLAN_LABEL = { new: "New", exists: "Already there", conflict: "Conflict" };
+
+function templateApply(panel, zones, t) {
+  const selected = new Set();
+  panel.innerHTML = `
+    <h2 class="section-title" id="tpl-title" tabindex="-1">Apply ${esc(t.name)}</h2>
+    <form class="card pad form flush" id="apply-form" autocomplete="off">
+      ${t.uses_sub ? `<label class="field"><span>Subdomain for {sub}</span><input name="sub" required pattern="[A-Za-z0-9_\\-]+(\\.[A-Za-z0-9_\\-]+)*" placeholder="shop" autocapitalize="off" spellcheck="false"></label>` : ""}
+      <div id="apply-zones"></div>
+      <div class="two"><button type="button" class="btn" id="apply-back">Back</button><button class="btn primary">Preview</button></div>
+    </form>
+    <div id="plan"></div>`;
+  $("#tpl-title").focus();
+  zonePicker($("#apply-zones"), zones, selected, { legend: "Apply to" });
+  $("#apply-back").onclick = () => toolTemplates(panel, zones);
+  const form = $("#apply-form");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!selected.size) return toast("Pick at least one domain", true);
+    const sub = form.sub?.value.trim() || "";
+    const button = form.querySelector(".primary");
+    setBusy(button, true);
+    try {
+      const plans = await api(`templates/${t.id}/preview`, { method: "POST", body: { zone_ids: [...selected], sub } });
+      drawPlan(plans, sub);
+    } catch (error) { toast(error.message, true); }
+    finally { setBusy(button, false); }
+  };
+  const drawPlan = (plans, sub) => {
+    const box = $("#plan");
+    const counts = { new: 0, exists: 0, conflict: 0 };
+    plans.forEach(p => p.items.forEach(i => counts[i.status]++));
+    box.innerHTML = `<h2 class="section-title" id="plan-title" tabindex="-1">Preview</h2>
+      <p class="hint" role="status">${counts.new} new, ${counts.exists} already there, ${counts.conflict} conflict${counts.conflict === 1 ? "" : "s"}. Conflicts are left out unless you tick them.</p>
+      ${plans.map(p => `<h3 class="plan-zone">${esc(p.zone_name)}</h3>
+        ${p.error ? `<p class="hint" role="alert">${esc(p.error)}</p>` : `<ul class="card list preview-list">${p.items.map(i => `
+          <li><label class="pick-row">
+            <input type="checkbox" data-zone="${p.zone_id}" data-i="${i.index}" ${i.status === "new" ? "checked" : ""} ${i.status === "exists" ? "disabled" : ""}>
+            <span><small><span class="badge ${i.status === "new" ? "good" : i.status === "conflict" ? "bad" : ""}">${PLAN_LABEL[i.status]}</span> ${esc(i.record.type)}</small>
+              <b>${esc(i.record.name)}</b><span class="diff"><ins><span class="visually-hidden">Adds: </span>${esc(i.record.priority != null ? `${i.record.priority} ` : "")}${esc(i.record.content)}</ins>
+              ${i.status === "conflict" ? i.conflicts.map(c => `<del><span class="visually-hidden">Existing: </span>${esc(c.type)} ${esc(c.content)}</del>`).join("") : ""}</span></span>
+          </label></li>`).join("")}</ul>`}`).join("")}
+      <div class="actions flush-x"><button class="btn primary" id="plan-go"></button></div>`;
+    $("#plan-title").focus();
+    const applyBtn = $("#plan-go");
+    const picks = () => [...box.querySelectorAll("input:checked")].map(x => ({ zone_id: x.dataset.zone, index: +x.dataset.i }));
+    const label = () => { const n = picks().length; applyBtn.textContent = `Add ${n} record${n === 1 ? "" : "s"}`; applyBtn.disabled = !n; };
+    box.onchange = label; label();
+    applyBtn.onclick = async () => {
+      const chosen = picks();
+      if (!confirm(`Add ${chosen.length} record${chosen.length === 1 ? "" : "s"} from ${t.name}?`)) return;
+      setBusy(applyBtn, true);
+      try {
+        const result = await api(`templates/${t.id}/apply`, { method: "POST", body: { picks: chosen, sub } });
+        state.dns = {};
+        resultsSheet(`Applied ${t.name}`, result, () => form.requestSubmit());
+      } catch (error) { toast(error.message, true); setBusy(applyBtn, false); }
+    };
+  };
+}
+
+// From the DNS tab: turn selected records into a template with names relative to the zone.
+function saveAsTemplate(z, records) {
+  const rel = name => shortName(name, z.name);
+  const domainOut = text => text.split(z.name).join("{domain}");
+  const draft = records.map(r => ({
+    type: r.type, name: rel(r.name), content: domainOut(r.content.replace(/^"(.*)"$/s, "$1")), ttl: r.ttl,
+    ...(PROXIABLE.has(r.type) && { proxied: r.proxied }), ...(r.priority != null && { priority: r.priority }),
+  }));
+  state.templateEdit = { name: "", description: `From ${z.name}`, records: draft };
+  go("#/tools/templates");
 }
 
 // ---------- sheet + toast ----------

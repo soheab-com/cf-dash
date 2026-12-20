@@ -26,12 +26,14 @@ class ItemResult(msgspec.Struct, omit_defaults=True):
     error: str = ""
     record_id: str | None = None
     record: DnsRecord | None = None
+    skipped: bool = False
 
 
 class BulkResult(msgspec.Struct):
     results: list[ItemResult]
     succeeded: int
     failed: int
+    skipped: int = 0
 
 
 class Logged(msgspec.Struct):
@@ -90,8 +92,18 @@ async def run(workspace: Workspace, jobs: Sequence[Job], touched: set[str]) -> B
             await workspace.log(result.zone_name, change.action, change.detail, commit=False)
     await workspace.session.commit()
     results = [r for r, _ in outcomes]
-    ok = sum(r.ok for r in results)
-    return BulkResult(results=results, succeeded=ok, failed=len(results) - ok)
+    skipped = sum(r.skipped for r in results)
+    ok = sum(r.ok for r in results) - skipped
+    return BulkResult(results=results, succeeded=ok, failed=len(results) - ok - skipped, skipped=skipped)
+
+
+def skipped_job(zone_id: str, zone_name: str, label: str, reason: str) -> Job:
+    """A no-op that still shows up in the results, e.g. a record that's already there."""
+
+    async def job() -> tuple[ItemResult, Logged | None]:
+        return ItemResult(zone_id, zone_name, label, ok=True, error=reason, skipped=True), None
+
+    return job
 
 
 def create_job(cf: Cloudflare, zone_id: str, zone_name: str, body: DnsRecordBody, note: str) -> Job:
