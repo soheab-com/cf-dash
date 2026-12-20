@@ -121,6 +121,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
     { name = "litestar", extra = ["standard"] },
+    { name = "mikeshardmind-async-utils" },
     { name = "msgspec" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
@@ -140,6 +141,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=42.0.0" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "litestar", extras = ["standard"], specifier = ">=2.12" },
+    { name = "mikeshardmind-async-utils", specifier = ">=2026.9.20" },
     { name = "msgspec", specifier = ">=0.18" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.40" },
 ]
@@ -708,6 +710,14 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz", hash = "sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba", size = 8729, upload-time = "2022-08-14T12:40:10.846Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl", hash = "sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8", size = 9979, upload-time = "2022-08-14T12:40:09.779Z" },
+]
+
+[[package]]
+name = "mikeshardmind-async-utils"
+version = "2026.9.20"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e7/fb/f9f376e139fe1254cd564a2be1c6b8f9e8ca35b046fea19b28e4969c9fab/mikeshardmind_async_utils-2026.9.20-py3-none-any.whl", hash = "sha256:79f2070f949eac8746cb7fd2e79c5ffe512ce4be3cbbc4ecc3345600ff2a9def", size = 51175, upload-time = "2026-09-20T04:43:17.315Z" },
 ]
 
 [[package]]

@@ -3,14 +3,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from advanced_alchemy.base import BigIntAuditBase
-from advanced_alchemy.repository import SQLAlchemyAsyncRepository
-from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService
+from advanced_alchemy.base import BigIntAuditBase, orm_registry
 from advanced_alchemy.types import DateTimeUTC, EncryptedString
-from sqlalchemy import String
+from sqlalchemy import BigInteger, Boolean, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .config import get_settings
+
+__all__ = ["Change", "Connection", "ZoneLink", "orm_registry"]
 
 
 def _key() -> str:
@@ -18,15 +18,32 @@ def _key() -> str:
 
 
 class Connection(BigIntAuditBase):
-    """The Cloudflare credentials in use. There is at most one row."""
+    """One set of Cloudflare credentials (API token or OAuth), with a label the owner picks."""
 
     __tablename__ = "connection"
 
     kind: Mapped[Literal["token", "oauth"]] = mapped_column(String(10))
     label: Mapped[str] = mapped_column(String(200), default="")
+    detail: Mapped[str] = mapped_column(String(200), default="")
+    status: Mapped[str] = mapped_column(String(10), default="ok")
+    error: Mapped[str] = mapped_column(String(500), default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTimeUTC(timezone=True), nullable=True)
     access_token: Mapped[str] = mapped_column(EncryptedString(key=_key))
     refresh_token: Mapped[str | None] = mapped_column(EncryptedString(key=_key), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTimeUTC(timezone=True), nullable=True)
+
+
+class ZoneLink(BigIntAuditBase):
+    """Which connection a zone belongs to, plus per-zone preferences."""
+
+    __tablename__ = "zone_link"
+
+    zone_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    account_id: Mapped[str] = mapped_column(String(32), default="")
+    account_name: Mapped[str] = mapped_column(String(255), default="")
+    connection_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("connection.id", ondelete="CASCADE"), index=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class Change(BigIntAuditBase):
@@ -37,19 +54,4 @@ class Change(BigIntAuditBase):
     zone: Mapped[str] = mapped_column(String(255), index=True)
     action: Mapped[str] = mapped_column(String(40))
     detail: Mapped[str] = mapped_column(String(2000))
-
-
-class ConnectionRepository(SQLAlchemyAsyncRepository[Connection]):
-    model_type = Connection
-
-
-class ChangeRepository(SQLAlchemyAsyncRepository[Change]):
-    model_type = Change
-
-
-class ConnectionService(SQLAlchemyAsyncRepositoryService[Connection, ConnectionRepository]):
-    repository_type = ConnectionRepository
-
-
-class ChangeService(SQLAlchemyAsyncRepositoryService[Change, ChangeRepository]):
-    repository_type = ChangeRepository
+    source: Mapped[str] = mapped_column(String(10), default="web")

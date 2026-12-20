@@ -36,8 +36,9 @@ async def test_token_is_encrypted_at_rest(client):
 
 async def test_zones_dns_and_activity(client):
     await connect(client)
-    zones = (await client.get("/api/zones")).json()
+    zones = (await client.get("/api/zones")).json()["zones"]
     assert zones[0]["name"] == "example.com"
+    assert zones[0]["connection_label"] == "Cloudflare"
     recs = (await client.get(f"/api/zones/{ZONE}/dns")).json()
     assert recs[0]["content"] == "192.0.2.1"
     r = await client.patch(f"/api/zones/{ZONE}/dns/{REC}", json={"proxied": False}, headers=H)
@@ -118,3 +119,11 @@ async def test_traffic_resolution(client, days):
     row = result.json()[0]
     assert row["sum"]["requests"] == 12
     assert ("T" in row["dimensions"]["date"]) == (days == 1)
+
+
+async def test_static_files_have_types_and_stay_inside(client):
+    r = await client.get("/static/app.js")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+    assert (await client.get("/static/manifest.webmanifest")).headers["content-type"] == "application/manifest+json"
+    assert (await client.get("/static/../pyproject.toml")).status_code == 404
+    assert (await client.get("/static/%2e%2e/pyproject.toml")).status_code == 404

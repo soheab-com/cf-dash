@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 
 _CONFIG = Path(__file__).parent / "test-config.toml"
@@ -17,8 +18,13 @@ from cf_dash.app import create_app  # noqa: E402
 from cf_dash.config import get_settings  # noqa: E402
 
 ZONE = "a" * 32
+ZONE2 = "c" * 32
 REC = "1" * 32
 RULE = "f" * 32
+ACCOUNT = "b" * 32
+ACCOUNT2 = "d" * 32
+TOKEN = "good-token-good-token-1234"
+TOKEN2 = "second-token-second-1234"
 H = {"X-CF-Dash": "1"}
 
 
@@ -26,14 +32,23 @@ def ok(result, **extra):
     return httpx.Response(200, json={"success": True, "errors": [], "result": result, **extra})
 
 
-ZONE_JSON = {
-    "id": ZONE,
-    "name": "example.com",
-    "status": "active",
-    "plan": {"name": "Free"},
-    "account": {"id": "b" * 32, "name": "Me"},
-    "name_servers": ["a.ns.cloudflare.com"],
-}
+def fail(status, message):
+    return httpx.Response(status, json={"success": False, "errors": [{"code": 1000, "message": message}]})
+
+
+def zone_json(zone_id, name, account, account_name, plan="Free"):
+    return {
+        "id": zone_id,
+        "name": name,
+        "status": "active",
+        "plan": {"name": plan, "legacy_id": plan.lower()},
+        "account": {"id": account, "name": account_name},
+        "name_servers": ["a.ns.cloudflare.com"],
+    }
+
+
+ZONE_JSON = zone_json(ZONE, "example.com", ACCOUNT, "Me")
+ZONE2_JSON = zone_json(ZONE2, "other.org", ACCOUNT2, "Work", plan="Pro")
 RECORD = {
     "id": REC,
     "type": "A",
@@ -44,11 +59,29 @@ RECORD = {
     "proxiable": True,
 }
 
+_ZONE_PATH = re.compile(r"^/zones/(?P<zone>[0-9a-f]{32})(?P<rest>/.*)?$")
+
 
 class FakeCloudflare:
+    """A small stateful stand-in for the Cloudflare API.
+
+    Two tokens see different accounts: TOKEN sees example.com, TOKEN2 sees other.org.
+    Tests can switch off permissions per token with `deny`, or make a call fail with `broken`.
+    """
+
     def __init__(self):
         self.calls = []
         self.rules = []
+        self.tokens = {TOKEN: [ZONE], TOKEN2: [ZONE2]}
+        self.zones = {ZONE: dict(ZONE_JSON), ZONE2: dict(ZONE2_JSON)}
+        self.records = {ZONE: [dict(RECORD)], ZONE2: []}
+        self.deny: dict[str, set[str]] = {}
+        self.broken: set[tuple[str, str]] = set()
+        self.counter = 0
+
+    def new_id(self):
+        self.counter += 1
+        return f"{self.counter:032x}"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/client/v4")
@@ -58,47 +91,86 @@ class FakeCloudflare:
             else None
         )
         self.calls.append((request.method, path, body))
-        if request.headers.get("authorization") != "Bearer good-token-good-token-1234":
-            return httpx.Response(
-                401, json={"success": False, "errors": [{"code": 1000, "message": "Invalid API Token"}]}
-            )
-        match request.method, path:
-            case "POST", "/graphql":
-                hourly = "httpRequests1hGroups" in body["query"]
-                assert hourly == ("until" in body["variables"])
-                group = {"dimensions": {"date": body["variables"]["since"]}, "sum": {"requests": 12}, "uniq": {}}
-                return httpx.Response(200, json={"data": {"viewer": {"zones": [{"groups": [group]}]}}})
-            case "GET", "/user/tokens/verify":
-                return ok({"id": "t", "status": "active"})
-            case "GET", "/zones":
-                return ok([ZONE_JSON], result_info={"page": 1, "total_pages": 1})
-            case "GET", p if p == f"/zones/{ZONE}":
-                return ok(ZONE_JSON)
-            case "PATCH", p if p == f"/zones/{ZONE}":
-                return ok({**ZONE_JSON, "paused": body["paused"]})
-            case "GET", p if p == f"/zones/{ZONE}/dns_records":
-                return ok([RECORD], result_info={"page": 1, "total_pages": 1})
-            case "PATCH", p if p == f"/zones/{ZONE}/dns_records/{REC}":
-                return ok({**RECORD, **body})
-            case "POST", p if p == f"/zones/{ZONE}/rulesets":
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if token not in self.tokens:
+            return fail(401, "Invalid API Token")
+        if (request.method, path) in self.broken:
+            return fail(400, "Simulated failure")
+        return self.route(token, request, path, body)
+
+    def denied(self, token, permission):
+        return permission in self.deny.get(token, set())
+
+    def route(self, token, request, path, body):
+        method = request.method
+        if (method, path) == ("POST", "/graphql"):
+            return self.graphql(body)
+        if (method, path) == ("GET", "/user/tokens/verify"):
+            return ok({"id": "t", "status": "active"})
+        if (method, path) == ("GET", "/zones"):
+            visible = [self.zones[z] for z in self.tokens[token]]
+            return ok(visible, result_info={"page": 1, "total_pages": 1})
+        m = _ZONE_PATH.match(path)
+        if m:
+            zone_id, rest = m["zone"], m["rest"] or ""
+            if zone_id not in self.tokens[token]:
+                return fail(403, "Not allowed")
+            return self.zone_route(token, method, zone_id, rest, body, request)
+        return fail(404, f"unmocked {path}")
+
+    def graphql(self, body):
+        hourly = "httpRequests1hGroups" in body["query"]
+        assert hourly == ("until" in body["variables"])
+        group = {"dimensions": {"date": body["variables"]["since"]}, "sum": {"requests": 12}, "uniq": {}}
+        return httpx.Response(200, json={"data": {"viewer": {"zones": [{"groups": [group]}]}}})
+
+    def zone_route(self, token, method, zone_id, rest, body, request):
+        zone = self.zones[zone_id]
+        records = self.records[zone_id]
+        match method, rest:
+            case "GET", "":
+                return ok(zone)
+            case "PATCH", "":
+                zone["paused"] = body["paused"]
+                return ok(zone)
+            case "GET", "/dns_records":
+                return ok(records, result_info={"page": 1, "total_pages": 1})
+            case "POST", "/dns_records":
+                rec = {"id": self.new_id(), "ttl": 1, "proxied": False, "proxiable": True, **body}
+                records.append(rec)
+                return ok(rec)
+            case (("GET" | "PATCH" | "DELETE"), r) if r.startswith("/dns_records/"):
+                rec_id = r.rsplit("/", 1)[1]
+                rec = next((x for x in records if x["id"] == rec_id), None)
+                if rec is None:
+                    return fail(404, "Record not found")
+                if method == "PATCH":
+                    rec.update(body)
+                elif method == "DELETE":
+                    records.remove(rec)
+                    return ok({"id": rec_id})
+                return ok(rec)
+            case "POST", "/rulesets":
                 assert body["phase"] == "http_request_firewall_custom"
                 self.rules = [{**body["rules"][0], "id": RULE}]
                 return ok({"id": "r" * 32, "rules": self.rules})
-            case "PATCH", p if p.endswith(f"/rules/{RULE}"):
+            case "PATCH", r if r.endswith(f"/rules/{RULE}"):
                 self.rules[0].update(body)
                 return ok({"id": "r" * 32, "rules": self.rules})
-            case "GET", p if p.endswith("/entrypoint"):
+            case "GET", r if r.endswith("/entrypoint"):
                 if not self.rules:
-                    return httpx.Response(404, json={"success": False, "errors": [{"message": "not found"}]})
+                    return fail(404, "not found")
                 return ok({"id": "r" * 32, "rules": self.rules})
-            case "PUT", p if p.endswith("/entrypoint"):
+            case "PUT", r if r.endswith("/entrypoint"):
                 self.rules = [{**r, "id": r.get("id") or RULE} for r in body["rules"]]
                 return ok({"id": "r" * 32, "rules": self.rules})
-            case "PATCH", p if p.startswith(f"/zones/{ZONE}/settings/"):
-                return ok({"id": p.split("/")[-1], "value": body["value"]})
-            case "GET", p if p == f"/zones/{ZONE}/settings":
+            case "PATCH", r if r.startswith("/settings/"):
+                return ok({"id": r.split("/")[-1], "value": body["value"]})
+            case "GET", "/settings":
                 return ok([{"id": "ssl", "value": "full"}, {"id": "not_shown", "value": "x"}])
-        return httpx.Response(404, json={"success": False, "errors": [{"message": f"unmocked {path}"}]})
+            case "POST", "/purge_cache":
+                return ok({"id": zone_id})
+        return fail(404, f"unmocked {method} {rest}")
 
 
 @pytest.fixture
@@ -111,6 +183,7 @@ async def client():
         yield c
 
 
-async def connect(c):
-    r = await c.post("/api/connection/token", json={"token": "good-token-good-token-1234"}, headers=H)
+async def connect(c, token=TOKEN, label=""):
+    r = await c.post("/api/connection/token", json={"token": token, "label": label}, headers=H)
     assert r.status_code == 201, r.text
+    return r.json()

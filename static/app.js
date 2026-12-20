@@ -59,6 +59,8 @@ async function api(path, { method = "GET", body, signal = method === "GET" ? pag
 const state = {
   connection: undefined,
   zones: null,
+  zoneErrors: [],
+  zoneConn: "all",
   zone: {},       // id -> zone
   dns: {},        // id -> records
   redirects: {},  // id -> redirect rules
@@ -152,9 +154,10 @@ async function render(refresh = false) {
   try {
     if (state.connection == null) state.connection = await api("connection");
     if (signal.aborted) return;
-    if (!state.connection.connected || route === "#/token") renderConnect();
+    const replace = route.match(/^#\/token\/(\d+)$/);
+    if (!state.connection.connected || route === "#/token" || replace) renderConnect(replace ? +replace[1] : null);
     else if (page === "zone" && zoneId) await renderZone(zoneId, section, keep);
-    else await renderZones();
+    else await renderZones(refresh);
     if (signal.aborted) return;
     renderedRoute = route;
     reveal(view, keep);
@@ -182,87 +185,136 @@ async function render(refresh = false) {
 
 // ---------- connect ----------
 
-function renderConnect() {
-  setHeader("Domains");
+const resetData = () => Object.assign(state, { connection: undefined, zones: null, zoneErrors: [], dns: {}, settings: {}, zone: {}, redirects: {} });
+
+function renderConnect(replaceId = null) {
+  const c = state.connection || {};
+  const adding = c.connected;
+  const target = replaceId && c.connections?.find(x => x.id === replaceId);
+  setHeader(target ? "Replace token" : adding ? "Add connection" : "Domains", target ? target.label : "", adding);
   hideTabs();
   $("#refresh").hidden = true;
-  const c = state.connection || {};
   const err = new URLSearchParams(location.search).get("error");
+  const oauthQuery = target ? `?replace=${target.id}` : "";
   view.innerHTML = `
-    <div class="hero">
+    ${adding ? "" : `<div class="hero">
       <div class="logo">${LOGO}</div>
       <h2>Connect Cloudflare</h2>
       <p>Your DNS records and domain settings, in a layout that works on your phone.</p>
-    </div>
-    ${err ? `<p class="hint" style="color:var(--bad);text-align:center">Cloudflare sign-in didn't finish (${esc(err)}). Try again.</p>` : ""}
+    </div>`}
+    ${adding && !target ? '<p class="hint">Add another Cloudflare account or token. Domains from every connection show together on the home screen.</p>' : ""}
+    ${err ? `<p class="hint" role="alert" style="color:var(--bad);text-align:center">Cloudflare sign-in didn't finish (${esc(err)}). Try again.</p>` : ""}
     ${c.oauth_available ? `
-      <div style="padding:16px 0 0"><a class="btn primary block" href="oauth/start">Sign in with Cloudflare</a></div>
-      <div class="or">or use an API token</div>` : `<div class="section-title">Use an API token</div>`}
-    <div class="card steps">
-      <div class="step"><div>
-        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zones, DNS, zone settings, cache purge, analytics and certificates. For custom security rules, add Zone → Zone WAF → Edit. For redirects, also add Zone → Single Redirect → Edit before you save the token.</span></p>
-        <a class="btn" href="${esc(c.token_url)}" target="_blank" rel="noopener">${ICONS.ext} Create token on Cloudflare</a>
-      </div></div>
-      <div class="step"><div>
+      <div style="padding:16px 0 0"><a class="btn primary block" id="oauth-link" href="oauth/start${oauthQuery}">Sign in with Cloudflare</a></div>
+      <div class="or">or use an API token</div>` : `<h2 class="section-title">Use an API token</h2>`}
+    <ol class="card steps">
+      <li class="step"><div>
+        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zones, DNS, zone settings, cache purge, analytics and certificates. Add these by hand for the matching features: Zone → Single Redirect → Edit (redirects), Zone → Zone WAF → Edit (custom rules).</span></p>
+        <a class="btn" href="${esc(c.token_url)}" target="_blank" rel="noopener">${ICONS.ext} Create token on Cloudflare<span class="visually-hidden"> (opens in a new tab)</span></a>
+      </div></li>
+      <li class="step"><div>
         <p><b>Paste it here</b></p>
-        <form id="token-form" class="field" autocomplete="off">
-          <input name="token" type="password" placeholder="Your API token" required minlength="20" autocapitalize="off" spellcheck="false">
-          <button class="btn primary" type="submit">Connect</button>
+        <form id="token-form" class="form flush" autocomplete="off">
+          ${target ? "" : `<label class="field"><span>Name</span><input name="label" maxlength="80" placeholder="${adding ? "Work account" : "Cloudflare"}" autocapitalize="sentences"></label>`}
+          <label class="field"><span>API token</span>
+            <input name="token" type="password" required minlength="20" autocapitalize="off" spellcheck="false" aria-describedby="token-help"></label>
+          <button class="btn primary" type="submit">${target ? "Replace token" : "Connect"}</button>
         </form>
-        <p class="hint" style="margin:0">It's checked with Cloudflare, then stored encrypted on the server. It never comes back to the browser.</p>
-      </div></div>
-    </div>`;
-  $("#token-form").onsubmit = async (e) => {
+        <p class="hint" id="token-help" style="margin:0">It's checked with Cloudflare, then stored encrypted on the server. It never comes back to the browser.</p>
+      </div></li>
+    </ol>`;
+  const form = $("#token-form");
+  if (form.label && $("#oauth-link")) {
+    form.label.oninput = () => { $("#oauth-link").href = `oauth/start?label=${encodeURIComponent(form.label.value.trim())}`; };
+  }
+  form.onsubmit = async (e) => {
     e.preventDefault();
-    const btn = e.target.querySelector("button");
+    const btn = form.querySelector("button");
+    const label = btn.textContent;
     setBusy(btn, true); btn.textContent = "Checking…";
     try {
-      await api("connection/token", { method: "POST", body: { token: e.target.token.value } });
-      Object.assign(state, { connection: undefined, zones: null, dns: {}, settings: {}, zone: {}, redirects: {} });
+      if (target) await api(`connections/${target.id}/token`, { method: "PUT", body: { token: form.token.value } });
+      else await api("connection/token", { method: "POST", body: { token: form.token.value, label: form.label.value.trim() } });
+      resetData();
       history.replaceState(null, "", location.pathname + "#/");
-      toast("Connected");
+      toast(target ? "Token replaced" : "Connected");
       render();
     } catch (err) {
       toast(err.message, true);
-      setBusy(btn, false); btn.textContent = "Connect";
+      setBusy(btn, false); btn.textContent = label;
+      form.token.focus();
     }
   };
 }
 
 // ---------- zones ----------
 
-async function loadZones() {
-  if (!state.zones) state.zones = await api("zones");
+async function loadZones(refresh = false) {
+  if (!state.zones) {
+    const data = await api(`zones${refresh ? "?refresh=true" : ""}`);
+    state.zones = data.zones;
+    state.zoneErrors = data.errors;
+  }
   for (const z of state.zones) state.zone[z.id] = z;
   return state.zones;
 }
 
-async function renderZones() {
-  setHeader("Domains", state.connection.label);
+const connectionCount = () => state.connection?.connections?.length || 0;
+
+function zoneRow(z) {
+  return `<li class="zone-item"><button class="zone" data-id="${z.id}">
+      <span class="fav" aria-hidden="true">${esc(z.name[0].toUpperCase())}</span>
+      <span class="meta">
+        <span class="name">${esc(z.name)}</span>
+        <span class="sub">${esc(z.plan.name)} · ${esc(connectionCount() > 1 ? z.connection_label : z.account.name)}</span>
+      </span>
+      ${statusBadge(z)}${ICONS.chev}
+    </button></li>`;
+}
+
+async function renderZones(refresh = false) {
+  const n = connectionCount();
+  setHeader("Domains", n > 1 ? `${n} connections` : state.connection.connections[0]?.label || "");
   hideTabs();
   $("#refresh").hidden = false;
-  const zones = await loadZones();
+  const zones = await loadZones(refresh);
+  const conns = state.connection.connections;
+  if (!conns.some(c => String(c.id) === state.zoneConn)) state.zoneConn = "all";
   view.innerHTML = `
-    <label class="search">${ICONS.search}<input id="zq" type="search" placeholder="Search domains" autocomplete="off"></label>
-    <ul class="card list" id="zl"></ul>
+    <label class="search">${ICONS.search}<span class="visually-hidden">Search domains</span><input id="zq" type="search" placeholder="Search domains" autocomplete="off"></label>
+    ${n > 1 ? `<div class="chips" id="zc" role="group" aria-label="Show domains from">
+      <button class="chip" data-c="all" aria-pressed="${state.zoneConn === "all"}">All</button>
+      ${conns.map(c => `<button class="chip" data-c="${c.id}" aria-pressed="${state.zoneConn === String(c.id)}">${esc(c.label)}</button>`).join("")}
+    </div>` : ""}
+    ${state.zoneErrors.map(e => `<div class="card notice" role="alert"><b>${esc(e.label)}</b> couldn't load: ${esc(e.message)}
+      <button class="btn" data-fix="${e.connection_id}">Check connection</button></div>`).join("")}
+    <div id="zl" aria-live="polite"></div>
     <div class="actions" style="padding:16px 0">
-      <button class="btn block" id="settings-btn">${ICONS.gear} Connection</button>
+      <button class="btn block" id="settings-btn">${ICONS.gear} Connections</button>
     </div>`;
   const draw = () => {
     const q = $("#zq").value.trim().toLowerCase();
-    const list = zones.filter((z) => z.name.includes(q));
-    $("#zl").innerHTML = list.length ? list.map((z) => `
-      <li><button class="zone" data-id="${z.id}">
-        <span class="fav">${esc(z.name[0].toUpperCase())}</span>
-        <span class="meta">
-          <span class="name">${esc(z.name)}</span>
-          <span class="sub">${esc(z.plan.name)} · ${esc(z.account.name)}</span>
-        </span>
-        ${statusBadge(z)}${ICONS.chev}
-      </button></li>`).join("") : `<li class="empty">${zones.length ? "No matches" : "No domains on this account, or the token can't see them."}</li>`;
+    const list = zones.filter(z => z.name.includes(q) && (state.zoneConn === "all" || String(z.connection_id) === state.zoneConn));
+    const groups = n > 1 && state.zoneConn === "all"
+      ? conns.map(c => [c.label, list.filter(z => z.connection_id === c.id)]).filter(([, zs]) => zs.length)
+      : [["", list]];
+    $("#zl").innerHTML = list.length ? groups.map(([label, zs]) => `
+      ${label ? `<h2 class="section-title">${esc(label)}</h2>` : ""}
+      <ul class="card list zones" ${label ? `aria-label="${esc(label)}"` : 'aria-label="Domains"'}>${zs.map(zoneRow).join("")}</ul>`).join("")
+      : `<div class="card empty">${zones.length ? "No matches" : "No domains on these connections, or the tokens can't see them."}</div>`;
   };
   $("#zq").oninput = draw;
-  $("#zl").onclick = (e) => { const b = e.target.closest(".zone"); if (b) go(`#/zone/${b.dataset.id}/overview`); };
+  $("#zc")?.addEventListener("click", e => {
+    const b = e.target.closest("[data-c]"); if (!b) return;
+    state.zoneConn = b.dataset.c;
+    for (const chip of b.parentElement.children) chip.setAttribute("aria-pressed", chip === b);
+    draw();
+  });
+  view.onclick = (e) => {
+    const b = e.target.closest(".zone");
+    if (b) return go(`#/zone/${b.dataset.id}/overview`);
+    if (e.target.closest("[data-fix]")) openSettings("connection");
+  };
   $("#settings-btn").onclick = () => openSettings("connection");
   draw();
 }
@@ -273,35 +325,103 @@ function statusBadge(z) {
   return `<span class="badge warn">${esc(z.status[0].toUpperCase() + z.status.slice(1))}</span>`;
 }
 
+function connectionItem(c) {
+  const bad = c.status === "error";
+  return `<li class="connection" data-id="${c.id}">
+    <div class="connection-head">
+      <b class="connection-label">${esc(c.label)}</b>
+      <span class="badge ${bad ? "bad" : "good"}">${bad ? "Problem" : "Working"}</span>
+    </div>
+    <p>${esc(c.detail)}${c.checked_at ? ` · checked ${timeAgo(c.checked_at)}` : ` · added ${timeAgo(c.connected_at)}`}</p>
+    ${bad ? `<p class="connection-error">${esc(c.error)}</p>` : ""}
+    <div class="connection-actions">
+      <button class="btn" data-act="rename">Rename</button>
+      <button class="btn" data-act="check">Re-check</button>
+      <button class="btn" data-act="token">${c.kind === "oauth" ? "Use a token" : "Replace token"}</button>
+      <button class="btn danger" data-act="remove">Remove</button>
+    </div>
+  </li>`;
+}
+
+function renderConnections() {
+  const list = $("#connection-info");
+  const c = state.connection;
+  list.innerHTML = c?.connected ? c.connections.map(connectionItem).join("") : '<li><p>Cloudflare is disconnected.</p></li>';
+}
+
+async function refreshConnections() {
+  state.connection = await api("connection");
+  renderConnections();
+}
+
 function openSettings(section = "design") {
   const dialog = $("#looks");
-  const c = state.connection;
-  $("#connection-info").innerHTML = c?.connected ? `
-    <dl class="kv">
-      <dt>Method</dt><dd>${c.kind === "oauth" ? "Cloudflare sign-in" : "API token"}</dd>
-      <dt>Details</dt><dd>${esc(c.label)}</dd>
-      <dt>Since</dt><dd>${new Date(c.connected_at).toLocaleString()}</dd>
-    </dl>` : '<p>Cloudflare is disconnected.</p>';
-  $("#replace-token").textContent = c?.connected ? "Replace token" : "Connect";
-  $("#disc").hidden = !c?.connected;
-  $("#replace-token").onclick = () => { dialog.close(); go("#/token"); };
-  $("#disc").onclick = async e => {
-    if (!confirm("Disconnect? The stored credentials are deleted from the server.")) return;
-    e.target.disabled = true;
+  renderConnections();
+  $("#add-connection").textContent = state.connection?.connected ? "Add connection" : "Connect";
+  $("#add-connection").onclick = () => { dialog.close(); go("#/token"); };
+  $("#connection-info").onclick = async e => {
+    const button = e.target.closest("[data-act]");
+    if (!button) return;
+    const item = button.closest("[data-id]");
+    const id = +item.dataset.id;
+    const conn = state.connection.connections.find(x => x.id === id);
+    const act = button.dataset.act;
+    if (act === "token") { dialog.close(); return go(`#/token/${id}`); }
+    if (act === "rename") return renameConnection(item, conn);
+    if (act === "remove" && !confirm(`Remove ${conn.label}? Its stored credentials are deleted from the server and its domains disappear from this app.`)) return;
+    setBusy(button, true);
     try {
-      await api("connection", { method: "DELETE" });
-      Object.assign(state, { connection: undefined, zones: null, dns: {}, settings: {}, zone: {}, redirects: {} });
-      dialog.close();
-      go("#/");
+      if (act === "check") {
+        const updated = await api(`connections/${id}/check`, { method: "POST" });
+        toast(updated.status === "ok" ? `${updated.label} works` : `${updated.label}: ${updated.error}`, updated.status !== "ok");
+      } else {
+        await api(`connections/${id}`, { method: "DELETE" });
+        toast(`Removed ${conn.label}`);
+      }
+      const connected = state.connection.connections.length > (act === "remove" ? 1 : 0);
+      resetData();
+      await refreshConnections();
+      if (!connected) { dialog.close(); go("#/"); }
+      else if (!location.hash.startsWith("#/zone")) render();
+      $("#add-connection").focus();
     } catch (error) {
-      $("#connection-info").textContent = error.message;
-    } finally { e.target.disabled = false; }
+      toast(error.message, true);
+      if (button.isConnected) setBusy(button, false);
+    }
   };
   dialog.querySelector(`[aria-controls="${section}"]`).click();
   dialog.showModal();
   dialog.querySelector('[aria-selected="true"]').focus();
 }
 $("#appearance").onclick = () => openSettings();
+
+function renameConnection(item, conn) {
+  const head = $(".connection-head", item);
+  head.innerHTML = `<form class="rename"><label class="visually-hidden" for="rename-${conn.id}">Name for ${esc(conn.label)}</label>
+    <input id="rename-${conn.id}" value="${esc(conn.label)}" maxlength="80" required>
+    <button class="btn primary">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>`;
+  const form = $("form", head), input = $("input", form);
+  input.select();
+  input.focus();
+  $("[data-cancel]", form).onclick = () => { renderConnections(); $(`[data-id="${conn.id}"] [data-act="rename"]`)?.focus(); };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const label = input.value.trim();
+    if (!label) return;
+    setBusy(form.querySelector(".primary"), true);
+    try {
+      await api(`connections/${conn.id}`, { method: "PATCH", body: { label } });
+      toast("Renamed");
+      resetData();
+      await refreshConnections();
+      $(`[data-id="${conn.id}"] [data-act="rename"]`)?.focus();
+      if (!location.hash.startsWith("#/zone")) render();
+    } catch (error) {
+      toast(error.message, true);
+      setBusy(form.querySelector(".primary"), false);
+    }
+  };
+}
 
 // ---------- zone ----------
 
@@ -382,7 +502,7 @@ $("#glass-tint").addEventListener("input", () => navbar?.setTransparency(glassTi
 async function renderZone(id, tab, keep) {
   if (!state.zone[id]) state.zone[id] = await api(`zones/${id}`);
   const z = state.zone[id];
-  setHeader(z.name, `${z.plan.name}`, true);
+  setHeader(z.name, connectionCount() > 1 ? `${z.plan.name} · ${z.connection_label}` : z.plan.name, true);
   $("#refresh").hidden = false;
   showTabs(id, tab);
   const fn = { overview: zoneOverview, dns: zoneDns, ssl: zoneSsl, caching: zoneCaching, redirects: zoneRedirects, security: zoneSecurity }[tab] || zoneOverview;

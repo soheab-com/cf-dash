@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, Literal, NotRequired, TypedDict
 
 import httpx
 import msgspec
@@ -24,6 +26,75 @@ class CloudflareError(Exception):
 
 class NotConnected(Exception):
     pass
+
+
+class RateLimiter:
+    """Keeps one credential under Cloudflare's limit of 1200 requests per 5 minutes.
+
+    A token bucket refills at 4 requests a second with a burst of 40, and a semaphore
+    caps how many requests run at once, so fan-out over many zones stays polite.
+    """
+
+    def __init__(self, rate: float = 4.0, burst: int = 40, concurrency: int = 6) -> None:
+        self.rate = rate
+        self.burst = burst
+        self.tokens = float(burst)
+        self.updated = time.monotonic()
+        self.lock = asyncio.Lock()
+        self.slots = asyncio.Semaphore(concurrency)
+
+    async def acquire(self) -> None:
+        async with self.lock:
+            while True:
+                now = time.monotonic()
+                self.tokens = min(self.burst, self.tokens + (now - self.updated) * self.rate)
+                self.updated = now
+                if self.tokens >= 1:
+                    self.tokens -= 1
+                    return
+                await asyncio.sleep((1 - self.tokens) / self.rate)
+
+    def pause(self, seconds: float) -> None:
+        """Cloudflare said slow down: empty the bucket so the next calls wait."""
+        self.tokens = -seconds * self.rate
+
+
+# ---------- request bodies ----------
+
+
+class DnsRecordBody(TypedDict):
+    type: str
+    name: str
+    content: str
+    ttl: NotRequired[int]
+    proxied: NotRequired[bool]
+    priority: NotRequired[int]
+    comment: NotRequired[str]
+
+
+class DnsRecordChange(TypedDict, total=False):
+    type: str
+    name: str
+    content: str
+    ttl: int
+    proxied: bool
+    priority: int
+    comment: str
+
+
+class PurgeBody(TypedDict, total=False):
+    purge_everything: bool
+    files: list[str]
+    hosts: list[str]
+    prefixes: list[str]
+    tags: list[str]
+
+
+class FirewallRuleBody(TypedDict):
+    description: str
+    expression: str
+    action: str
+    enabled: bool
 
 
 # ---------- response shapes ----------
@@ -53,6 +124,7 @@ class ErrorEnvelope(msgspec.Struct):
 
 class Plan(msgspec.Struct):
     name: str
+    legacy_id: str = ""
 
 
 class Account(msgspec.Struct):
@@ -151,6 +223,20 @@ class Rule(msgspec.Struct, kw_only=True, omit_defaults=True):
     action_parameters: RedirectParams | None = None
 
 
+class FirewallRule(msgspec.Struct, kw_only=True):
+    id: str
+    expression: str
+    action: str
+    description: str = ""
+    enabled: bool = True
+    action_parameters: dict[str, Any] | msgspec.UnsetType = msgspec.UNSET
+
+
+class FirewallRuleset(msgspec.Struct, kw_only=True):
+    id: str
+    rules: list[FirewallRule] = []
+
+
 class Ruleset(msgspec.Struct, kw_only=True):
     id: str
     rules: list[Rule] = []
@@ -242,16 +328,32 @@ query($zone: String!, $since: DateTime!, $until: DateTime!) {
 
 
 class Cloudflare:
-    def __init__(self, http: httpx.AsyncClient, token: str) -> None:
+    def __init__(self, http: httpx.AsyncClient, token: str, limiter: RateLimiter | None = None) -> None:
         self.http = http
         self.headers = {"Authorization": f"Bearer {token}"}
+        self.limiter = limiter or RateLimiter()
+
+    async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """Send one request under the rate limit. A 429 waits for Retry-After (up to 10s) once."""
+        for attempt in range(2):
+            await self.limiter.acquire()
+            async with self.limiter.slots:
+                resp = await self.http.request(method, url, **kwargs)
+            if resp.status_code != 429 or attempt:
+                return resp
+            try:
+                wait = min(10.0, float(resp.headers.get("retry-after", "2")))
+            except ValueError:
+                wait = 2.0
+            self.limiter.pause(wait)
+        raise AssertionError("unreachable")
 
     async def _send(
         self, method: str, path: str, *, json: Any = None, params: Mapping[str, Any] | None = None
     ) -> httpx.Response:
         content = msgspec.json.encode(json) if json is not None else None
         headers = {**self.headers, "Content-Type": "application/json"} if content else self.headers
-        resp = await self.http.request(method, API + path, content=content, params=params, headers=headers)
+        resp = await self._request(method, API + path, content=content, params=params, headers=headers)
         if resp.is_error:
             try:
                 errors = msgspec.json.decode(resp.content, type=ErrorEnvelope).errors
@@ -265,18 +367,18 @@ class Cloudflare:
         self, method: str, path: str, type_: type[T], *, json: Any = None, params: Mapping[str, Any] | None = None
     ) -> T:
         resp = await self._send(method, path, json=json, params=params)
-        env = msgspec.json.decode(resp.content, type=Envelope[type_])  # type: ignore[valid-type]
+        env = msgspec.json.decode(resp.content, type=Envelope[msgspec.Raw])
         if not env.success:
             raise CloudflareError(400, "; ".join(e.message for e in env.errors) or "Cloudflare said no")
-        return env.result
+        return msgspec.json.decode(env.result, type=type_)
 
     async def paged[T](self, path: str, type_: type[T], params: Mapping[str, Any] | None = None) -> list[T]:
         out: list[T] = []
         page = 1
         while True:
             resp = await self._send("GET", path, params={**(params or {}), "page": page, "per_page": 100})
-            env = msgspec.json.decode(resp.content, type=Envelope[list[type_]])  # type: ignore[valid-type]
-            out.extend(env.result)
+            env = msgspec.json.decode(resp.content, type=Envelope[list[msgspec.Raw]])
+            out.extend(msgspec.json.decode(item, type=type_) for item in env.result)
             if env.result_info is None or page >= env.result_info.total_pages:
                 return out
             page += 1
@@ -295,10 +397,10 @@ class Cloudflare:
     async def dns_record(self, zone_id: str, record_id: str) -> DnsRecord:
         return await self.call("GET", f"/zones/{zone_id}/dns_records/{record_id}", DnsRecord)
 
-    async def create_dns(self, zone_id: str, body: dict[str, Any]) -> DnsRecord:
+    async def create_dns(self, zone_id: str, body: DnsRecordBody) -> DnsRecord:
         return await self.call("POST", f"/zones/{zone_id}/dns_records", DnsRecord, json=body)
 
-    async def update_dns(self, zone_id: str, record_id: str, body: dict[str, Any]) -> DnsRecord:
+    async def update_dns(self, zone_id: str, record_id: str, body: DnsRecordChange) -> DnsRecord:
         return await self.call("PATCH", f"/zones/{zone_id}/dns_records/{record_id}", DnsRecord, json=body)
 
     async def delete_dns(self, zone_id: str, record_id: str) -> None:
@@ -315,7 +417,7 @@ class Cloudflare:
         return await self.call("PATCH", f"/zones/{zone_id}/settings/{setting}", ZoneSetting, json={"value": value})
 
     # cache
-    async def purge(self, zone_id: str, body: dict[str, Any]) -> None:
+    async def purge(self, zone_id: str, body: PurgeBody) -> None:
         await self._send("POST", f"/zones/{zone_id}/purge_cache", json=body)
 
     # analytics
@@ -356,7 +458,8 @@ class Cloudflare:
         )
 
     async def import_dns(self, zone_id: str, filename: str, data: bytes, proxied: bool) -> ImportResult:
-        resp = await self.http.post(
+        resp = await self._request(
+            "POST",
             f"{API}/zones/{zone_id}/dns_records/import",
             headers=self.headers,
             files={"file": (filename, data, "text/plain")},
@@ -371,38 +474,28 @@ class Cloudflare:
             raise CloudflareError(resp.status_code, message)
         return msgspec.json.decode(resp.content, type=Envelope[ImportResult]).result
 
-    async def firewall_ruleset(self, zone_id: str) -> dict:
+    async def firewall_ruleset(self, zone_id: str) -> FirewallRuleset | None:
         try:
             return await self.call(
-                "GET", f"/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint", dict
+                "GET", f"/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint", FirewallRuleset
             )
         except CloudflareError as exc:
             if exc.status == 404:
-                return {}
+                return None
             raise
 
-    async def save_firewall_rule(self, zone_id: str, rule: dict) -> None:
+    async def save_firewall_rule(self, zone_id: str, rule_id: str | None, rule: FirewallRuleBody) -> None:
         current = await self.firewall_ruleset(zone_id)
         path = f"/zones/{zone_id}/rulesets"
-        rule_id = rule.pop("id")
         if rule_id:
-            if not any(r["id"] == rule_id for r in current.get("rules", [])):
+            if current is None or not any(r.id == rule_id for r in current.rules):
                 raise CloudflareError(404, "Rule no longer exists")
-            await self.call("PATCH", f"{path}/{current['id']}/rules/{rule_id}", dict, json=rule)
+            await self.call("PATCH", f"{path}/{current.id}/rules/{rule_id}", FirewallRuleset, json=rule)
         elif current:
-            await self.call("POST", f"{path}/{current['id']}/rules", dict, json=rule)
+            await self.call("POST", f"{path}/{current.id}/rules", FirewallRuleset, json=rule)
         else:
-            await self.call(
-                "POST",
-                path,
-                dict,
-                json={
-                    "name": "Custom rules",
-                    "kind": "zone",
-                    "phase": "http_request_firewall_custom",
-                    "rules": [rule],
-                },
-            )
+            body = {"name": "Custom rules", "kind": "zone", "phase": "http_request_firewall_custom", "rules": [rule]}
+            await self.call("POST", path, FirewallRuleset, json=body)
 
     # redirect rules (single redirects live in the zone's dynamic redirect entry point ruleset)
     async def redirect_rules(self, zone_id: str) -> list[Rule]:
