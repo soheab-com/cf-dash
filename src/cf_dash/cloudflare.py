@@ -196,7 +196,7 @@ class DayGroup(msgspec.Struct):
 
 
 class _AZone(msgspec.Struct):
-    httpRequests1dGroups: list[DayGroup]
+    groups: list[DayGroup] = []
 
 
 class _AViewer(msgspec.Struct):
@@ -215,8 +215,21 @@ class GraphQLResponse(msgspec.Struct):
 ANALYTICS_QUERY = """
 query($zone: String!, $since: Date!) {
   viewer { zones(filter: {zoneTag: $zone}) {
-    httpRequests1dGroups(limit: 31, filter: {date_geq: $since}, orderBy: [date_ASC]) {
+    groups: httpRequests1dGroups(limit: 31, filter: {date_geq: $since}, orderBy: [date_ASC]) {
       dimensions { date }
+      sum { requests cachedRequests bytes cachedBytes threats pageViews }
+      uniq { uniques }
+    }
+  } }
+}
+"""
+
+
+HOURLY_QUERY = """
+query($zone: String!, $since: DateTime!, $until: DateTime!) {
+  viewer { zones(filter: {zoneTag: $zone}) {
+    groups: httpRequests1hGroups(limit: 24, filter: {datetime_geq: $since, datetime_lt: $until}, orderBy: [datetime_ASC]) {
+      dimensions { date: datetime }
       sum { requests cachedRequests bytes cachedBytes threats pageViews }
       uniq { uniques }
     }
@@ -302,14 +315,19 @@ class Cloudflare:
         await self._send("POST", f"/zones/{zone_id}/purge_cache", json=body)
 
     # analytics
-    async def analytics(self, zone_id: str, since: str) -> list[DayGroup]:
-        resp = await self._send("POST", "/graphql", json={"query": ANALYTICS_QUERY, "variables": {"zone": zone_id, "since": since}})
+    async def analytics(self, zone_id: str, since: str, until: str | None = None) -> list[DayGroup]:
+        variables = {"zone": zone_id, "since": since}
+        if until:
+            variables["until"] = until
+        resp = await self._send("POST", "/graphql", json={
+            "query": HOURLY_QUERY if until else ANALYTICS_QUERY, "variables": variables,
+        })
         body = msgspec.json.decode(resp.content, type=GraphQLResponse)
         if body.errors:
             raise CloudflareError(400, body.errors[0].message)
         if body.data is None or not body.data.viewer.zones:
             return []
-        return body.data.viewer.zones[0].httpRequests1dGroups
+        return body.data.viewer.zones[0].groups
 
     async def set_paused(self, zone_id: str, paused: bool) -> Zone:
         return await self.call("PATCH", f"/zones/{zone_id}", Zone, json={"paused": paused})

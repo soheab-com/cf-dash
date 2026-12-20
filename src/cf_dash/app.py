@@ -520,7 +520,12 @@ class ZoneController(Controller):
     async def analytics(
         self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, days: Annotated[int, QueryParameter(ge=1, le=30)] = 7
     ) -> list[DayGroup]:
-        since = (datetime.now(UTC) - timedelta(days=days - 1)).date().isoformat()
+        now = datetime.now(UTC)
+        if days == 1:
+            end = now.replace(minute=0, second=0, microsecond=0)
+            start = end - timedelta(hours=24)
+            return await cf.analytics(zone_id, start.strftime("%Y-%m-%dT%H:%M:%SZ"), end.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        since = (now - timedelta(days=days - 1)).date().isoformat()
         return await cf.analytics(zone_id, since)
 
 

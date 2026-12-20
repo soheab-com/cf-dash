@@ -8,7 +8,7 @@ A phone-first manager for Cloudflare domains. Installable as a PWA.
 - Redirects: simple host or path redirects (Cloudflare single redirects); other rules are shown read-only
 - Security: Under Attack mode, security level, Browser Integrity Check, email address obfuscation, and hotlink protection
 - Custom WAF rules under Security require Zone → Zone WAF → Edit. Create or edit simple Block and Managed Challenge rules with Cloudflare expressions or the condition builder. Regex requires Business or Enterprise.
-- Overview: traffic analytics, nameservers, pausing Cloudflare, and the changes made through this app
+- Overview: interactive hourly (last 24 complete hours) and daily (7 or 30 days including today) UTC charts for requests, bandwidth, page views and threats, cache performance, nameservers, pausing Cloudflare, and the changes made through this app
 
 Live at https://soheab.com/private/cf/, owner only (Caddy `forward_auth` to soheab.com's `/private/nav`).
 

@@ -246,36 +246,110 @@ const fmtBytes = (b) => {
   return `${b.toFixed(b < 10 && i ? 1 : 0)} ${u[i]}`;
 };
 
+const trafficMetrics = [
+  ["requests", "Requests", "#f6821f", fmtNum],
+  ["bytes", "Bandwidth", "#3984ee", fmtBytes],
+  ["pageViews", "Page views", "#18a487", fmtNum],
+  ["threats", "Threats", "#a274ed", fmtNum],
+];
+let selectedMetric = "requests";
+
+function trendPath(values, max) {
+  return values.map((v, i) => {
+    if (v == null) return "";
+    const x = 100 * i / Math.max(1, values.length - 1);
+    return `${values[i - 1] == null ? "M" : "L"}${x},${100 - v / max * 100}`;
+  }).join(" ");
+}
+
+function trafficDashboard(rows) {
+  if (!rows.length) return '<div class="card empty">No traffic data for this period.</div>';
+  const total = key => rows.reduce((sum, r) => sum + r.sum[key], 0);
+  const metrics = trafficMetrics.map(([key, title, color, format]) => {
+    const values = rows.map(r => r.sum[key]);
+    const path = trendPath(values, Math.max(1, ...values));
+    return `<button class="card metric" style="--series:${color}" data-metric="${key}" aria-pressed="${key === selectedMetric}">
+      <span>${title}</span><strong>${format(total(key))}</strong>
+      <svg viewBox="0 -5 100 110" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" vector-effect="non-scaling-stroke"/></svg>
+    </button>`;
+  }).join("");
+  const cache = [["requests", "cachedRequests", "Requests cached", fmtNum], ["bytes", "cachedBytes", "Bandwidth cached", fmtBytes]]
+    .map(([key, cached, label, format]) => {
+      const count = total(key), hits = total(cached);
+      const pct = count ? 100 * hits / count : 0;
+      return `<div class="cache-line"><div><b>${label}</b><strong>${count ? fmtNum(pct) + "%" : "—"}</strong></div>
+        <div class="meter"><div style="width:${Math.min(100, pct)}%"></div></div>
+        <small>${format(hits)} of ${format(count)}</small></div>`;
+    }).join("");
+  return `<div class="metrics">${metrics}</div>
+    <div class="card trend"></div>
+    <div class="section-title">Cache performance</div><div class="card cache-summary">${cache}</div>`;
+}
+
+function drawTrend(rows, days) {
+  const panel = $(".trend");
+  const [key, title, color, format] = trafficMetrics.find(m => m[0] === selectedMetric);
+  const hourly = days === 1;
+  const step = hourly ? 3600000 : 86400000;
+  const first = Date.parse(rows[0].dimensions.date);
+  const last = Date.parse(rows.at(-1).dimensions.date);
+  const times = Array.from({ length: 1 + Math.round((last - first) / step) }, (_, i) => first + step * i);
+  const byTime = new Map(rows.map(r => [Date.parse(r.dimensions.date), r.sum[key]]));
+  const values = times.map(t => byTime.get(t));
+  const peak = Math.max(...values.filter(v => v != null));
+  const max = peak > 1 ? Math.ceil(peak / 2) * 2 : 1;
+  const path = trendPath(values, max);
+  const end = times.length - 1;
+  const label = (i, full = false) => new Date(times[i]).toLocaleString(undefined, {
+    timeZone: "UTC", ...(!hourly || full ? { month: "short", day: "numeric" } : {}),
+    ...(hourly ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : {}),
+  });
+  const ticks = [...new Set([0, Math.round(end / 2), end])];
+  const area = times.length === rows.length && end ? `<path d="${path} L100,100 L0,100 Z" fill="url(#wash)" stroke="none"/>` : "";
+  panel.style.setProperty("--series", color);
+  panel.innerHTML = `
+    <div class="trend-head"><b>${title}</b><span>${hourly ? "Hourly" : "Daily"} · UTC</span></div>
+    <div class="reading" aria-live="polite"></div>
+    <div class="plot-wrap">
+    <div class="scale" aria-hidden="true"><span>${format(max)}</span><span>${max % 2 === 0 ? format(max / 2) : ""}</span><span>0</span></div>
+    <div class="plot">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="wash" x1="0" x2="0" y1="0" y2="1">
+          <stop stop-color="currentColor" stop-opacity=".28"/><stop offset="100%" stop-color="currentColor" stop-opacity=".02"/>
+        </linearGradient></defs>
+        ${area}<path d="${path}" vector-effect="non-scaling-stroke" stroke-width="2.5"/>
+      </svg>
+      <div class="marker"><i></i></div>
+      <input type="range" min="0" max="${end}" aria-label="Inspect ${title.toLowerCase()} by ${hourly ? "hour" : "day"}">
+    </div>
+    <div class="axis">${ticks.map(i => `<span>${label(i)}</span>`).join("")}</div>
+    </div>
+    <div class="trend-foot">${rows.length} ${hourly ? "complete hours" : "days · today so far"} · Drag to inspect</div>`;
+  const input = $("input", panel), marker = $(".marker", panel);
+  const show = i => {
+    const value = values[i];
+    const reading = value == null ? "No data" : key === "bytes" ? format(value) : value.toLocaleString();
+    $(".reading", panel).textContent = `${value === peak ? "Peak · " : ""}${reading} · ${label(i, true)}`;
+    input.setAttribute("aria-valuetext", `${label(i, true)} UTC, ${reading}`);
+    marker.style.left = `${end ? i * 100 / end : 0}%`;
+    marker.firstChild.hidden = value == null;
+    marker.firstChild.style.top = `${100 - 100 * (value ?? 0) / max}%`;
+  };
+  input.value = values.indexOf(peak);
+  input.oninput = () => show(+input.value);
+  show(+input.value);
+}
+
 async function zoneOverview(z) {
+  const days = state.days, current = view.firstElementChild;
   const [rows, activity] = await Promise.all([
     api(`zones/${z.id}/analytics?days=${state.days}`).catch((e) => ({ error: e.message })),
-    api(`activity?zone=${encodeURIComponent(z.name)}&limit=10`),
+    api(`activity?zone=${encodeURIComponent(z.name)}&limit=10`).catch(() => null),
   ]);
-  let analytics;
-  if (rows.error) {
-    analytics = `<div class="card"><p class="empty" style="padding:20px">Analytics aren't available: ${esc(rows.error)}</p></div>`;
-  } else {
-    const sum = (k) => rows.reduce((a, r) => a + r.sum[k], 0);
-    const req = sum("requests"), cached = sum("cachedRequests");
-    const max = Math.max(1, ...rows.map((r) => r.sum.requests));
-    const w = 100 / Math.max(rows.length, 1);
-    const bars = rows.map((r, i) => {
-      const h = (r.sum.requests / max) * 100, hc = (r.sum.cachedRequests / max) * 100;
-      return `<rect x="${i * w + w * .15}" y="${100 - h}" width="${w * .7}" height="${h}" rx="1.2" fill="var(--orange-2)" opacity=".45"><title>${r.dimensions.date}: ${fmtNum(r.sum.requests)} requests</title></rect>
-              <rect x="${i * w + w * .15}" y="${100 - hc}" width="${w * .7}" height="${hc}" rx="1.2" fill="var(--orange)"/>`;
-    }).join("");
-    analytics = `
-      <div class="stats">
-        <div class="card stat"><small>Requests</small><strong>${fmtNum(req)}</strong></div>
-        <div class="card stat"><small>Served from cache</small><strong>${req ? Math.round((cached / req) * 100) : 0}%</strong></div>
-        <div class="card stat"><small>Bandwidth</small><strong>${fmtBytes(sum("bytes"))}</strong></div>
-        <div class="card stat"><small>Threats blocked</small><strong>${fmtNum(sum("threats"))}</strong></div>
-      </div>
-      <div class="card chart">
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none">${bars}</svg>
-        <div class="legend"><span>${esc(rows[0]?.dimensions.date ?? "")}</span><span><span style="color:var(--orange)">■</span> cached <span style="color:var(--orange-2)">■</span> total</span><span>${esc(rows.at(-1)?.dimensions.date ?? "")}</span></div>
-      </div>`;
-  }
+  if (days !== state.days || current !== view.firstElementChild) return;
+  const analytics = rows.error
+    ? `<div class="card empty">Analytics unavailable · ${esc(rows.error)}</div>`
+    : trafficDashboard(rows);
   view.innerHTML = `
     <div class="range chips">${[1, 7, 30].map((d) => `<button class="chip" data-d="${d}" aria-pressed="${d === state.days}">${d === 1 ? "24 hours" : `${d} days`}</button>`).join("")}</div>
     ${analytics}
@@ -291,12 +365,22 @@ async function zoneOverview(z) {
       <span class="switch"><input type="checkbox" id="pause" ${z.paused ? "checked" : ""} aria-label="Pause Cloudflare"><span></span></span>
     </li></ul></div>
     <div class="section-title">Recent changes from this app</div>
-    <ul class="card list activity">${activity.length ? activity.map((a) => `
+    <ul class="card list activity">${!activity ? '<li class="empty">Activity unavailable</li>' : activity.length ? activity.map((a) => `
       <li><div class="what">${esc(a.detail)}</div><div class="when">${esc(actionLabel(a.action))} · ${timeAgo(a.at)}</div></li>`).join("")
       : '<li class="empty" style="padding:20px">Nothing changed here yet.</li>'}</ul>
     <div class="actions" style="padding:16px 0">
       <a class="btn block" href="https://dash.cloudflare.com/${z.account.id}/${z.name}" target="_blank" rel="noopener">${ICONS.ext} Open in Cloudflare</a>
     </div>`;
+  if ($(".trend")) {
+    drawTrend(rows, days);
+    $(".metrics").onclick = e => {
+      const tile = e.target.closest("[data-metric]");
+      if (!tile) return;
+      selectedMetric = tile.dataset.metric;
+      for (const button of tile.parentElement.children) button.setAttribute("aria-pressed", button === tile);
+      drawTrend(rows, days);
+    };
+  }
   $("#pause").onchange = async (e) => {
     const paused = e.target.checked;
     if (paused && !confirm(`Pause Cloudflare for ${z.name}? Your server's IP becomes visible.`)) { e.target.checked = false; return; }
@@ -308,7 +392,11 @@ async function zoneOverview(z) {
   };
   view.querySelector(".range").onclick = (e) => {
     const b = e.target.closest("[data-d]"); if (!b) return;
-    state.days = +b.dataset.d; zoneOverview(z);
+    for (const button of b.parentElement.children) button.setAttribute("aria-pressed", button === b);
+    state.days = +b.dataset.d;
+    $(".metrics")?.setAttribute("aria-busy", "true");
+    $(".trend")?.setAttribute("aria-busy", "true");
+    zoneOverview(z);
   };
 }
 

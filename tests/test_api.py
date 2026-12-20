@@ -36,6 +36,11 @@ class FakeCloudflare:
         if request.headers.get("authorization") != "Bearer good-token-good-token-1234":
             return httpx.Response(401, json={"success": False, "errors": [{"code": 1000, "message": "Invalid API Token"}]})
         match request.method, path:
+            case "POST", "/graphql":
+                hourly = "httpRequests1hGroups" in body["query"]
+                assert hourly == ("until" in body["variables"])
+                group = {"dimensions": {"date": body["variables"]["since"]}, "sum": {"requests": 12}, "uniq": {}}
+                return httpx.Response(200, json={"data": {"viewer": {"zones": [{"groups": [group]}]}}})
             case "GET", "/user/tokens/verify":
                 return ok({"id": "t", "status": "active"})
             case "GET", "/zones":
@@ -177,3 +182,12 @@ async def test_custom_rule(client):
     rule.update(id=RULE, enabled=True)
     assert (await client.post(path, headers=H, json=rule)).status_code == 201
     assert (await client.get(path)).json() == [rule]
+
+
+@pytest.mark.parametrize("days", [1, 7, 30])
+async def test_traffic_resolution(client, days):
+    await connect(client)
+    result = await client.get(f"/api/zones/{ZONE}/analytics?days={days}")
+    row = result.json()[0]
+    assert row["sum"]["requests"] == 12
+    assert ("T" in row["dimensions"]["date"]) == (days == 1)
