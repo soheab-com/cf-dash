@@ -3,3 +3,4 @@ data/
 __pycache__/
 tests/test-config.toml
 .env
+docs/superpowers/
