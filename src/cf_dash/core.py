@@ -21,7 +21,16 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from . import cloudflare as cfapi
-from .cloudflare import Cloudflare, CloudflareError, DnsRecord, NotConnected, RateLimiter, StatusSummary, Zone
+from .cloudflare import (
+    EVENT_EXTRAS,
+    Cloudflare,
+    CloudflareError,
+    DnsRecord,
+    NotConnected,
+    RateLimiter,
+    StatusSummary,
+    Zone,
+)
 from .config import Settings
 from .models import Change, Connection, ZoneLink, orm_registry
 
@@ -151,6 +160,8 @@ class Hub:
     searches: Cached[str, SearchResult] = field(default_factory=lambda: Cached[str, SearchResult](15, 256))
     names: dict[str, str] = field(default_factory=dict[str, str])
     status: Cached[str, StatusSummary] = field(default_factory=lambda: Cached[str, StatusSummary](120, 4))
+    # Extra security event fields Cloudflare accepted last time, so later queries skip the probing.
+    event_fields: tuple[str, ...] = EVENT_EXTRAS
 
     def limiter(self, connection_id: int) -> RateLimiter:
         return self.limiters.setdefault(connection_id, RateLimiter())

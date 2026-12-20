@@ -74,6 +74,8 @@ class FakeCloudflare:
     def __init__(self):
         self.calls = []
         self.rules = []
+        self.reject_event_fields: set[str] = set()  # pretend Cloudflare's schema lacks these
+        self.event_queries: list[str] = []
         self.tokens = {TOKEN: [ZONE], TOKEN2: [ZONE2]}
         self.zones = {ZONE: dict(ZONE_JSON), ZONE2: dict(ZONE2_JSON)}
         self.records = {ZONE: [dict(RECORD)], ZONE2: []}
@@ -186,6 +188,11 @@ class FakeCloudflare:
     def graphql(self, body):
         if "firewallEventsAdaptive" in body["query"]:
             assert "datetime_geq" in body["variables"]["filter"]
+            self.event_queries.append(body["query"])
+            for field in sorted(self.reject_event_fields):
+                if field in body["query"].split():
+                    msg = f'Cannot query field "{field}" on type "FirewallEventsAdaptive".'
+                    return httpx.Response(200, json={"data": None, "errors": [{"message": msg}]})
             event = {
                 "action": "block",
                 "source": "firewallCustom",
@@ -196,6 +203,12 @@ class FakeCloudflare:
                 "clientRequestPath": "/wp-login.php",
                 "clientRequestHTTPMethodName": "POST",
                 "datetime": "2026-12-20T10:00:00Z",
+                "rayName": "8f0e1d2c3b4a5968",
+                "userAgent": "curl/8.5.0",
+                "clientAsn": "13335",
+                "clientASNDescription": "CLOUDFLARENET",
+                "clientRequestQuery": "?a=1",
+                "edgeResponseStatus": 403,
             }
             return httpx.Response(200, json={"data": {"viewer": {"zones": [{"events": [event]}]}}})
         hourly = "httpRequests1hGroups" in body["query"]

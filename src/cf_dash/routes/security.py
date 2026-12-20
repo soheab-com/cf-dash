@@ -7,13 +7,14 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
+import httpx
 import msgspec
 from litestar import Controller, delete, get, patch, post, put
 from litestar.di import NamedDependency, Provide
 from litestar.exceptions import HTTPException
 from litestar.params import JSONBody
 
-from ..cloudflare import AccessMode, AccessRule, AccessTarget, BotManagement, Cloudflare, SecurityEvent
+from ..cloudflare import AccessMode, AccessRule, AccessTarget, BotManagement, Cloudflare, CloudflareError, SecurityEvent
 from ..core import Workspace, needs
 from .deps import Ok, RuleId, ZoneId, provide_cf
 
@@ -182,8 +183,26 @@ class SecurityController(Controller):
     # events
 
     @get("/security-events", cache=60)
-    async def security_events(self, cf: NamedDependency[Cloudflare], zone_id: ZoneId) -> list[SecurityEvent]:
-        """The last 50 security events in the past 24 hours."""
+    async def security_events(
+        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, workspace: NamedDependency[Workspace]
+    ) -> list[SecurityEvent]:
+        """Up to 100 security events from the past 24 hours, newest first.
+
+        Events from custom WAF rules get the rule's name when the token can read the rules.
+        """
         since = (datetime.now(UTC) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        hub = workspace.hub
         async with needs(EVENTS_PERMISSION):
-            return await cf.security_events(zone_id, since)
+            events, accepted = await cf.security_events(zone_id, since, hub.event_fields)
+        hub.event_fields = tuple(accepted)
+        names = await rule_names(cf, zone_id) if any(e.source == "firewallCustom" for e in events) else {}
+        return [msgspec.structs.replace(e, rule_name=names.get(e.ruleId, "")) for e in events]
+
+
+async def rule_names(cf: Cloudflare, zone_id: str) -> dict[str, str]:
+    """Custom WAF rule id to name. Empty when the token can't read the rules."""
+    try:
+        ruleset = await cf.firewall_ruleset(zone_id)
+    except (CloudflareError, httpx.HTTPError):
+        return {}
+    return {r.id: r.description for r in ruleset.rules if r.description} if ruleset else {}

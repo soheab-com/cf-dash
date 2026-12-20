@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, NotRequired, TypedDict
 
 import httpx
@@ -343,6 +344,25 @@ class SecurityEvent(msgspec.Struct, kw_only=True):
     clientRequestPath: str = ""
     clientRequestHTTPMethodName: str = ""
     datetime: str = ""
+    # Extra detail, requested when Cloudflare's schema has it (see EVENT_EXTRAS).
+    rayName: str = ""
+    userAgent: str = ""
+    clientAsn: str | int = ""
+    clientASNDescription: str = ""
+    clientRequestQuery: str = ""
+    clientRequestScheme: str = ""
+    clientRequestHTTPProtocol: str = ""
+    clientRefererHost: str = ""
+    clientRefererPath: str = ""
+    clientIPClass: str = ""
+    edgeColoName: str = ""
+    edgeResponseStatus: int = 0
+    originResponseStatus: int = 0
+    description: str = ""
+    rulesetId: str = ""
+    kind: str = ""
+    # Not from Cloudflare: the custom rule's name, filled in by the route when it's known.
+    rule_name: str = ""
 
 
 class _EZone(msgspec.Struct):
@@ -362,16 +382,49 @@ class EventsResponse(msgspec.Struct):
     errors: list[ApiMessage] | None = None
 
 
-EVENTS_QUERY = """
-query($zone: String!, $filter: FirewallEventsAdaptiveFilter_InputObject) {
-  viewer { zones(filter: {zoneTag: $zone}) {
-    events: firewallEventsAdaptive(limit: 50, filter: $filter, orderBy: [datetime_DESC]) {
-      action source ruleId clientCountryName clientIP clientRequestHTTPHost clientRequestPath
-      clientRequestHTTPMethodName datetime
-    }
-  } }
-}
+EVENT_FIELDS = (
+    "action source ruleId clientCountryName clientIP clientRequestHTTPHost clientRequestPath "
+    "clientRequestHTTPMethodName datetime"
+)
+# Asked for as well, for the detail view. Cloudflare's docs don't list the dataset's full schema
+# and one unknown field fails the whole query, so any field it rejects is dropped and remembered.
+EVENT_EXTRAS = (
+    "rayName",
+    "userAgent",
+    "clientAsn",
+    "clientASNDescription",
+    "clientRequestQuery",
+    "clientRequestScheme",
+    "clientRequestHTTPProtocol",
+    "clientRefererHost",
+    "clientRefererPath",
+    "clientIPClass",
+    "edgeColoName",
+    "edgeResponseStatus",
+    "originResponseStatus",
+    "description",
+    "rulesetId",
+    "kind",
+)
+EVENTS_LIMIT = 100
+
+
+def events_query(extras: Sequence[str]) -> str:
+    fields = " ".join([EVENT_FIELDS, *extras])
+    return f"""
+query($zone: String!, $filter: FirewallEventsAdaptiveFilter_InputObject) {{
+  viewer {{ zones(filter: {{zoneTag: $zone}}) {{
+    events: firewallEventsAdaptive(limit: {EVENTS_LIMIT}, filter: $filter, orderBy: [datetime_DESC]) {{
+      {fields}
+    }}
+  }} }}
+}}
 """
+
+
+def rejected_fields(message: str, asked: Sequence[str]) -> list[str]:
+    """Which of the extra fields a GraphQL error message names."""
+    return [f for f in asked if re.search(rf"\b{re.escape(f)}\b", message)]
 
 
 # ---------- analytics ----------
@@ -655,17 +708,24 @@ class Cloudflare:
         return await self.call("PUT", f"/zones/{zone_id}/bot_management", BotManagement, json={"fight_mode": on})
 
     # security events
-    async def security_events(self, zone_id: str, since: str) -> list[SecurityEvent]:
+    async def security_events(
+        self, zone_id: str, since: str, extras: Sequence[str] = EVENT_EXTRAS
+    ) -> tuple[list[SecurityEvent], list[str]]:
+        """Recent security events, and the extra fields that Cloudflare accepted."""
         variables = {"zone": zone_id, "filter": {"datetime_geq": since}}
-        resp = await self._send("POST", "/graphql", json={"query": EVENTS_QUERY, "variables": variables})
-        body = msgspec.json.decode(resp.content, type=EventsResponse)
-        if body.errors:
-            raise CloudflareError(
-                403 if "not authorized" in body.errors[0].message.lower() else 400, body.errors[0].message
-            )
-        if body.data is None or not body.data.viewer.zones:
-            return []
-        return body.data.viewer.zones[0].events
+        asked = list(extras)
+        for _ in range(6):
+            resp = await self._send("POST", "/graphql", json={"query": events_query(asked), "variables": variables})
+            body = msgspec.json.decode(resp.content, type=EventsResponse)
+            if not body.errors:
+                events = body.data.viewer.zones[0].events if body.data and body.data.viewer.zones else []
+                return events, asked
+            message = body.errors[0].message
+            unknown = rejected_fields(message, asked)
+            if not unknown:
+                raise CloudflareError(403 if "not authorized" in message.lower() else 400, message)
+            asked = [f for f in asked if f not in unknown]
+        raise CloudflareError(400, "Cloudflare kept rejecting the security events query")
 
     # tunnels (account level)
     async def tunnels(self, account_id: str) -> list[Tunnel]:

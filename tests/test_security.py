@@ -105,3 +105,31 @@ async def test_security_events(client):
     await connect(client)
     (event,) = (await client.get(f"/api/zones/{ZONE}/security-events")).json()
     assert event["action"] == "block" and event["clientCountryName"] == "NL" and event["ruleId"] == RULE
+
+
+async def test_security_event_details_and_rule_names(client):
+    await connect(client)
+    client.fake.rules = [{"id": RULE, "description": "Block scanners", "expression": "true", "action": "block"}]
+    (event,) = (await client.get(f"/api/zones/{ZONE}/security-events")).json()
+    assert event["rule_name"] == "Block scanners"
+    assert (event["rayName"], event["userAgent"], event["clientAsn"], event["edgeResponseStatus"]) == (
+        "8f0e1d2c3b4a5968",
+        "curl/8.5.0",
+        "13335",
+        403,
+    )
+
+
+async def test_security_events_drop_fields_cloudflare_rejects(client):
+    await connect(client)
+    client.fake.reject_event_fields = {"clientIPClass", "kind"}
+    (event,) = (await client.get(f"/api/zones/{ZONE}/security-events")).json()
+    assert event["rayName"] == "8f0e1d2c3b4a5968"
+    first = len(client.fake.event_queries)
+    assert first >= 2  # retried without the rejected fields
+    last = client.fake.event_queries[-1].split()
+    assert "clientIPClass" not in last and "kind" not in last and "rayName" in last
+    # Remembered: another zone's query goes straight to the accepted fields.
+    await connect(client, token=TOKEN2)
+    await client.get(f"/api/zones/{ZONE2}/security-events")
+    assert len(client.fake.event_queries) == first + 1

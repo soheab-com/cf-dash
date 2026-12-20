@@ -152,7 +152,7 @@
   .range .chip { background: var(--chip); border-radius: 7px; height: 44px; padding: 0; }
   .range .chip:first-child { border-radius: 24px 7px 7px 24px; }
   .range .chip:last-child { border-radius: 7px 24px 24px 7px; }
-  .range .chip[aria-pressed=true] { border-radius: 32px; background: var(--primary); color: var(--on-primary); }
+  .range .chip:is([aria-pressed=true], [aria-selected=true]) { border-radius: 32px; background: var(--primary); color: var(--on-primary); }
   .metrics { gap: 6px; }
   .metric { padding: 15px 16px 13px; border-radius: 18px; background: var(--card); }
   .metric:nth-child(2) { background: var(--tone); }

@@ -1524,10 +1524,46 @@ async function loadPurge(z) {
   reveal(card);
 }
 
+const SECURITY_TABS = [["protection", "Protection"], ["rules", "Rules"], ["events", "Events"]];
+
 async function zoneSecurity(z) {
-  const s = await loadSettings(z);
-  const ua = s.security_level?.value === "under_attack";
+  const tab = SECURITY_TABS.some(([k]) => k === state.securityTab) ? state.securityTab : "protection";
   view.innerHTML = `
+    <div class="range chips tool-tabs sub-tabs" role="tablist" aria-label="Security sections">${SECURITY_TABS.map(([k, label]) =>
+      `<button class="chip" role="tab" id="sec-${k}" aria-controls="sec-panel" aria-selected="${k === tab}" tabindex="${k === tab ? 0 : -1}" data-sec="${k}">${label}</button>`).join("")}</div>
+    <section id="sec-panel" role="tabpanel" aria-labelledby="sec-${tab}"></section>`;
+  const bar = view.querySelector(".sub-tabs");
+  const pick = (k, focus = false) => {
+    state.securityTab = k;
+    zoneSecurity(z).then(() => { if (focus) $(`#sec-${k}`)?.focus(); });
+  };
+  bar.onclick = (e) => { const b = e.target.closest("[data-sec]"); if (b && b.dataset.sec !== tab) pick(b.dataset.sec); };
+  bar.onkeydown = (e) => {
+    const i = SECURITY_TABS.findIndex(([k]) => k === tab);
+    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: SECURITY_TABS.length - 1 }[e.key];
+    if (next == null) return;
+    e.preventDefault();
+    pick(SECURITY_TABS[(next + SECURITY_TABS.length) % SECURITY_TABS.length][0], true);
+  };
+  const panel = $("#sec-panel");
+  if (tab === "rules") {
+    panel.innerHTML = `
+      <h2 class="section-title">IP access rules</h2><div id="access" aria-busy="true">${loadingRows(2)}</div>
+      <h2 class="section-title">Custom WAF rules</h2><div id="waf" aria-busy="true">${loadingRows(2)}</div>`;
+    loadAccessRules(z, $("#access"));
+    loadFirewall(z, $("#waf"));
+    return;
+  }
+  if (tab === "events") {
+    panel.innerHTML = `<h2 class="section-title">Recent events <small>· last 24 hours</small></h2><div id="events" aria-busy="true">${loadingRows(3)}</div>`;
+    loadEvents(z, $("#events"));
+    return;
+  }
+  panel.innerHTML = loadingRows(3);
+  const s = await loadSettings(z);
+  if (!panel.isConnected) return;
+  const ua = s.security_level?.value === "under_attack";
+  panel.innerHTML = `
     <div class="card" style="${ua ? "border-color:var(--orange);background:var(--orange-soft)" : ""}">
       <div class="row">
         <span class="label"><b>Under Attack mode</b><span>${ua ? "On. Visitors see a short check before the site loads." : "Use it when the site is being flooded. Visitors get a short browser check."}</span></span>
@@ -1540,16 +1576,9 @@ async function zoneSecurity(z) {
       ${toggleRow(z, s, "browser_check", "Browser Integrity Check", "Check request headers for signs of abusive bots. Some API clients may be blocked.")}
       ${toggleRow(z, s, "email_obfuscation", "Email address obfuscation", "Hide email addresses in HTML from scrapers while keeping them visible to visitors.")}
       ${toggleRow(z, s, "hotlink_protection", "Hotlink protection", "Block other sites from embedding your images. This can affect previews and feeds.")}
-    </ul>`;
-  view.insertAdjacentHTML("beforeend", `
-    <h2 class="section-title">Bots</h2><div id="bots" aria-busy="true">${loadingRows(1)}</div>
-    <h2 class="section-title">IP access rules</h2><div id="access" aria-busy="true">${loadingRows(2)}</div>
-    <h2 class="section-title">Custom WAF rules</h2><div id="waf" aria-busy="true">${loadingRows(2)}</div>
-    <h2 class="section-title">Recent events <small>· last 24 hours</small></h2><div id="events" aria-busy="true">${loadingRows(3)}</div>`);
+    </ul>
+    <h2 class="section-title">Bots</h2><div id="bots" aria-busy="true">${loadingRows(1)}</div>`;
   loadBots(z, $("#bots"));
-  loadAccessRules(z, $("#access"));
-  loadFirewall(z, $("#waf"));
-  loadEvents(z, $("#events"));
   $("#uam").onchange = async (e) => {
     const on = e.target.checked;
     const ok = await saveSetting(z, "security_level", on ? "under_attack" : "medium", e.target);
@@ -1680,21 +1709,98 @@ const EVENT_ACTIONS = {
   allow: ["good", "Allowed"], bypass: ["good", "Bypassed"], skip: ["", "Skipped"], log: ["", "Logged"],
 };
 
+const EVENTS_PAGE = 15;
+const regionNames = (() => { try { return new Intl.DisplayNames(undefined, { type: "region" }); } catch { return null; } })();
+function countryName(code) {
+  if (!code) return "Unknown country";
+  if (code === "T1") return "Tor network";
+  if (code === "XX") return "Unknown country";
+  try { return regionNames?.of(code.toUpperCase()) || code; } catch { return code; }
+}
+const eventRule = (ev) => ev.rule_name || ev.description || EVENT_SOURCES[ev.source] || ev.source || "Unknown";
+const eventUrl = (ev) => `${ev.clientRequestHTTPHost}${ev.clientRequestPath}${ev.clientRequestQuery || ""}`;
+
 async function loadEvents(z, container) {
   const events = await loadSection(container, `zones/${z.id}/security-events`, "Recent security events");
   if (!events || !container.isConnected) return;
-  container.innerHTML = events.length ? `<ul class="card list events">${events.map(ev => {
-    const [tone, label] = EVENT_ACTIONS[ev.action] || ["", ev.action.replaceAll("_", " ")];
-    const when = new Date(ev.datetime);
-    const rule = EVENT_SOURCES[ev.source] || ev.source;
-    return `<li class="event">
-      <div class="event-head"><span class="badge ${tone}">${esc(label)}</span>
-        <time datetime="${esc(ev.datetime)}">${when.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" })}</time></div>
-      <b class="mono">${esc(ev.clientRequestHTTPMethodName)} ${esc(ev.clientRequestHTTPHost)}${esc(ev.clientRequestPath)}</b>
-      <span class="hint">${esc(rule)}${ev.ruleId && ev.ruleId !== ev.source ? ` <span class="mono">${esc(ev.ruleId.slice(0, 12))}</span>` : ""} · ${esc(ev.clientCountryName || "Unknown country")} · <span class="mono">${esc(ev.clientIP)}</span></span>
-    </li>`;
-  }).join("")}</ul>` : '<div class="card empty">No security events in the last 24 hours</div>';
-  reveal(container);
+  let shown = EVENTS_PAGE, ipFilter = null;
+  const draw = (focusFrom = -1) => {
+    const list = ipFilter ? events.filter(ev => ev.clientIP === ipFilter) : events;
+    container.innerHTML = !events.length ? '<div class="card empty">No security events in the last 24 hours</div>' : `
+      ${ipFilter ? `<div class="filter-chip"><span>Only <b class="mono">${esc(ipFilter)}</b> · ${list.length}</span>
+        <button class="icon-btn" id="clear-ip" aria-label="Show events from every IP">${ICONS.close}</button></div>` : ""}
+      <p class="hint" role="status">${Math.min(shown, list.length)} of ${list.length} event${list.length === 1 ? "" : "s"}</p>
+      <ul class="card list events">${list.slice(0, shown).map((ev, i) => {
+        const [tone, label] = EVENT_ACTIONS[ev.action] || ["", ev.action.replaceAll("_", " ")];
+        const when = new Date(ev.datetime);
+        return `<li><button class="event" data-ev="${events.indexOf(ev)}" ${i === focusFrom ? 'data-focus' : ""}>
+          <span class="event-head"><span class="badge ${tone}">${esc(label)}</span>
+            <time datetime="${esc(ev.datetime)}">${when.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" })}</time></span>
+          <b class="mono">${esc(ev.clientRequestHTTPMethodName)} ${esc(ev.clientRequestHTTPHost)}${esc(ev.clientRequestPath)}</b>
+          <span class="hint">${esc(eventRule(ev))} · ${esc(ev.clientCountryName || "??")} · <span class="mono">${esc(ev.clientIP)}</span></span>
+        </button></li>`;
+      }).join("")}</ul>
+      ${list.length > shown ? `<button class="btn block" id="more-events">Show ${Math.min(EVENTS_PAGE, list.length - shown)} more</button>` : ""}`;
+    reveal(container);
+    container.querySelector("[data-focus]")?.focus();
+  };
+  container.onclick = (e) => {
+    if (e.target.closest("#more-events")) { const from = shown; shown += EVENTS_PAGE; return draw(from); }
+    if (e.target.closest("#clear-ip")) { ipFilter = null; shown = EVENTS_PAGE; return draw(); }
+    const b = e.target.closest("[data-ev]");
+    if (b) eventSheet(z, events[+b.dataset.ev], (ip) => { ipFilter = ip; shown = EVENTS_PAGE; draw(); container.scrollIntoView({ block: "start" }); });
+  };
+  draw();
+}
+
+function eventSheet(z, ev, filterByIp) {
+  const [tone, label] = EVENT_ACTIONS[ev.action] || ["", ev.action.replaceAll("_", " ")];
+  const when = new Date(ev.datetime);
+  const row = (term, value, mono = false) => value ? `<dt>${term}</dt><dd${mono ? ' class="mono"' : ""}>${value}</dd>` : "";
+  const asn = ev.clientAsn ? `AS${esc(String(ev.clientAsn))}${ev.clientASNDescription ? ` · ${esc(ev.clientASNDescription)}` : ""}` : "";
+  const status = [ev.edgeResponseStatus && `${ev.edgeResponseStatus} from Cloudflare`, ev.originResponseStatus && `${ev.originResponseStatus} from your server`].filter(Boolean).join(", ");
+  const rule = esc(eventRule(ev));
+  const ruleId = ev.ruleId && ev.ruleId !== ev.source ? `<span class="mono clip" title="${esc(ev.ruleId)}">${esc(ev.ruleId)}</span>` : "";
+  const referer = ev.clientRefererHost ? `${ev.clientRefererHost}${ev.clientRefererPath || ""}` : "";
+  openSheet(`<h2>Security event</h2>
+    <div class="form event-detail">
+      <div class="event-head"><span class="badge ${tone}">${esc(label)}</span><time datetime="${esc(ev.datetime)}">${esc(when.toLocaleString())} · ${timeAgo(ev.datetime)}</time></div>
+      <p class="mono event-url">${esc(ev.clientRequestHTTPMethodName)} ${esc(eventUrl(ev))}</p>
+      <dl class="detail">
+        ${row("Triggered by", rule)}
+        ${row("Rule ID", ruleId)}
+        ${row("Visitor IP", `<span class="mono">${esc(ev.clientIP)}</span> <button class="btn small" type="button" data-copy="${esc(ev.clientIP)}">${ICONS.copy} Copy</button>`)}
+        ${row("Country", esc(countryName(ev.clientCountryName)))}
+        ${row("Network", asn)}
+        ${row("IP type", esc(ev.clientIPClass || ""))}
+        ${row("Protocol", esc([ev.clientRequestScheme, ev.clientRequestHTTPProtocol].filter(Boolean).join(" · ")))}
+        ${row("Response", esc(status))}
+        ${row("User agent", esc(ev.userAgent || ""), true)}
+        ${row("Referer", esc(referer), true)}
+        ${row("Data center", esc(ev.edgeColoName || ""))}
+        ${row("Ray ID", ev.rayName ? `<span class="mono">${esc(ev.rayName)}</span> <button class="btn small" type="button" data-copy="${esc(ev.rayName)}">${ICONS.copy} Copy</button>` : "")}
+      </dl>
+      <div class="actions event-actions">
+        <button class="btn danger" type="button" data-act="block">Block this IP</button>
+        <button class="btn" type="button" data-act="challenge">Challenge this IP</button>
+        <button class="btn" type="button" data-act="filter">Only events from this IP</button>
+        <a class="btn" href="https://dash.cloudflare.com/${z.account.id}/${z.name}/security/events" target="_blank" rel="noopener">${ICONS.ext} Open on Cloudflare<span class="visually-hidden"> (opens in a new tab)</span></a>
+      </div>
+    </div>`);
+  sheet.querySelector(".event-detail").onclick = async (e) => {
+    const copy = e.target.closest("[data-copy]");
+    if (copy) return copyText(copy.dataset.copy);
+    const act = e.target.closest("[data-act]")?.dataset.act;
+    if (!act) return;
+    if (act === "filter") { closeSheet(); return filterByIp(ev.clientIP); }
+    const mode = act === "block" ? "block" : "managed_challenge";
+    if (!confirm(`${act === "block" ? "Block" : "Challenge"} ${ev.clientIP} on ${z.name}? This adds an IP access rule.`)) return;
+    const button = e.target.closest("[data-act]");
+    await submitSheet(button, async () => {
+      await api(`zones/${z.id}/access-rules`, { method: "POST", body: { mode, value: ev.clientIP, notes: `From a security event${ev.rayName ? ` (Ray ${ev.rayName})` : ""}` } });
+      return `${act === "block" ? "Blocked" : "Challenging"} ${ev.clientIP}`;
+    }, () => {});
+  };
 }
 
 // ---------- audit log ----------

@@ -117,7 +117,7 @@
   .switch input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: 3px; }
   .range.chips { border-radius: 28px; padding: 3px; background: var(--selection); gap: 0; }
   .range .chip { font-size: 14px; padding-inline: 5px; border-radius: 30px; color: var(--text); }
-  .range .chip[aria-pressed=true] { color: var(--text); background: var(--card); box-shadow: var(--edge); }
+  .range .chip:is([aria-pressed=true], [aria-selected=true]) { color: var(--text); background: var(--card); box-shadow: var(--edge); }
   .chip { border: 0; min-height: 36px; }
   .chip[aria-pressed=true] { color: #fff; background: #0069df; }
   .metric { padding: 14px 15px; border-radius: 22px; }
@@ -231,7 +231,7 @@
   #looks .styles button, .field input, .field select, .field textarea, .condition .field input, .condition .field select {
     background: var(--crystal); box-shadow: var(--bevel);
   }
-  .range .chip[aria-pressed=true] { background: var(--glint), var(--pane); box-shadow: var(--edge); }
+  .range .chip:is([aria-pressed=true], [aria-selected=true]) { background: var(--glint), var(--pane); box-shadow: var(--edge); }
   .row select, .dns-tools select, .condition select { background-color: var(--pane); box-shadow: var(--bevel); }
   .field :is(input,textarea,select):focus { outline: 2px solid var(--blue); }
   .sheet { background: var(--glint), color-mix(in srgb, var(--card) 45%, var(--crystal)); }
