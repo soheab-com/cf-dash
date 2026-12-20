@@ -34,6 +34,7 @@ from .core import Hub, UnknownConnection, UnknownZone, prepare_database
 from .routes.activity import ActivityController
 from .routes.connections import ConnectionController, OAuthController
 from .routes.deps import provide_workspace
+from .routes.search import SearchController
 from .routes.zones import ZoneController, ZoneListController
 
 STATIC = Path(__file__).resolve().parents[2] / "static"
@@ -136,6 +137,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             ZoneListController,
             ZoneController,
             ActivityController,
+            SearchController,
             index,
             service_worker,
             static_file,

@@ -128,7 +128,8 @@ document.addEventListener("designchange", updateHeader);
 async function render(refresh = false) {
   closeSheet();
   const route = location.hash;
-  const [, page, zoneId, tab] = route.match(/^#\/(zone)?\/?([0-9a-f]{32})?\/?(\w+)?/) || [];
+  const [, page, zoneId, tab, recordId] = route.match(/^#\/(zone)?\/?([0-9a-f]{32})?\/?(\w+)?\/?([0-9a-f]{32})?/) || [];
+  state.openRecord = tab === "dns" ? recordId : null;
   const section = zoneId ? tab || "overview" : "domains";
   const label = TABS.find(([key]) => key === section)?.[1] || "domains";
   const keep = refresh && route === renderedRoute && view.hasChildNodes();
@@ -159,7 +160,7 @@ async function render(refresh = false) {
     else if (page === "zone" && zoneId) await renderZone(zoneId, section, keep);
     else await renderZones(refresh);
     if (signal.aborted) return;
-    renderedRoute = route;
+    renderedRoute = location.hash;
     reveal(view, keep);
   } catch (e) {
     if (signal.aborted) return;
@@ -288,7 +289,12 @@ async function renderZones(refresh = false) {
     </div>` : ""}
     ${state.zoneErrors.map(e => `<div class="card notice" role="alert"><b>${esc(e.label)}</b> couldn't load: ${esc(e.message)}
       <button class="btn" data-fix="${e.connection_id}">Check connection</button></div>`).join("")}
-    <div id="zl" aria-live="polite"></div>
+    <div id="zl"></div>
+    <section id="sr" aria-labelledby="sr-title" hidden>
+      <h2 class="section-title" id="sr-title">DNS records</h2>
+      <p class="hint" id="sr-status" role="status"></p>
+      <ul class="card list hits" id="sr-list"></ul>
+    </section>
     <div class="actions" style="padding:16px 0">
       <button class="btn block" id="settings-btn">${ICONS.gear} Connections</button>
     </div>`;
@@ -301,9 +307,50 @@ async function renderZones(refresh = false) {
     $("#zl").innerHTML = list.length ? groups.map(([label, zs]) => `
       ${label ? `<h2 class="section-title">${esc(label)}</h2>` : ""}
       <ul class="card list zones" ${label ? `aria-label="${esc(label)}"` : 'aria-label="Domains"'}>${zs.map(zoneRow).join("")}</ul>`).join("")
-      : `<div class="card empty">${zones.length ? "No matches" : "No domains on these connections, or the tokens can't see them."}</div>`;
+      : zones.length ? '<p class="hint">No domain names match</p>'
+      : '<div class="card empty">No domains on these connections, or the tokens can\'t see them.</div>';
   };
-  $("#zq").oninput = draw;
+  let searchTimer, searchRequest;
+  const searchRecords = () => {
+    const q = $("#zq").value.trim();
+    clearTimeout(searchTimer);
+    searchRequest?.abort();
+    const panel = $("#sr");
+    if (q.length < 2) { panel.hidden = true; return; }
+    panel.hidden = false;
+    $("#sr-status").textContent = "Searching records in every domain…";
+    $("#sr-list").setAttribute("aria-busy", "true");
+    searchTimer = setTimeout(async () => {
+      const request = searchRequest = new AbortController();
+      try {
+        const res = await api(`search?q=${encodeURIComponent(q)}`, { signal: request.signal });
+        if (request.signal.aborted || !panel.isConnected) return;
+        drawHits(res);
+      } catch (error) {
+        if (request.signal.aborted || !panel.isConnected) return;
+        $("#sr-status").textContent = `Record search failed: ${error.message}`;
+        $("#sr-list").innerHTML = "";
+      } finally {
+        if (searchRequest === request) $("#sr-list")?.removeAttribute("aria-busy");
+      }
+    }, 280);
+  };
+  const drawHits = (res) => {
+    const shown = res.records.length;
+    $("#sr-status").textContent = !res.total_records ? "No records match"
+      : `${res.total_records} record${res.total_records === 1 ? "" : "s"} match${shown < res.total_records ? `, showing ${shown}` : ""}`
+      + (res.unavailable.length ? `. Couldn't search ${res.unavailable.join(", ")}.` : "");
+    $("#sr-list").innerHTML = res.records.map(h => `
+      <li><a class="rec hit" href="#/zone/${h.zone_id}/dns/${h.record.id}">
+        <span class="type">${esc(h.record.type)}</span>
+        <span class="meta">
+          <span class="name">${esc(h.record.name)}</span>
+          <span class="content">${esc(h.record.content)}</span>
+          <span class="where">${esc(h.zone_name)}${connectionCount() > 1 ? ` · ${esc(h.connection_label)}` : ""}${h.record.comment ? ` · ${esc(h.record.comment)}` : ""}</span>
+        </span>${ICONS.chev}
+      </a></li>`).join("");
+  };
+  $("#zq").oninput = () => { draw(); searchRecords(); };
   $("#zc")?.addEventListener("click", e => {
     const b = e.target.closest("[data-c]"); if (!b) return;
     state.zoneConn = b.dataset.c;
@@ -791,6 +838,19 @@ async function zoneDns(z) {
   $("#add").onclick = () => recordSheet(z, null, draw);
   $("#import").onclick = () => importSheet(z);
   draw();
+  if (state.openRecord) {
+    const id = state.openRecord;
+    state.openRecord = null;
+    // Opened from search: show the record, and keep the plain DNS route in history.
+    history.replaceState(null, "", `#/zone/${z.id}/dns`);
+    renderedRoute = location.hash;
+    const rec = records.find(r => r.id === id);
+    if (rec) {
+      const row = $(`.rec[data-id="${id}"]`);
+      row?.scrollIntoView({ block: "center" });
+      recordSheet(z, rec, draw);
+    } else toast("That record no longer exists", true);
+  }
 }
 
 function recordSheet(z, rec, redraw, draft = null) {

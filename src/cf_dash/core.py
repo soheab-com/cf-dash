@@ -105,6 +105,21 @@ class ZoneList(msgspec.Struct):
     errors: list[ConnectionProblem] = []
 
 
+class RecordHit(msgspec.Struct):
+    zone_id: str
+    zone_name: str
+    connection_label: str
+    record: DnsRecord
+
+
+class SearchResult(msgspec.Struct):
+    query: str
+    zones: list[ZoneEntry]
+    records: list[RecordHit]
+    total_records: int
+    unavailable: list[str]
+
+
 @dataclass
 class Hub:
     http: httpx.AsyncClient
@@ -112,6 +127,8 @@ class Hub:
     limiters: dict[int, RateLimiter] = field(default_factory=dict[int, RateLimiter])
     zones: Cached[int, list[Zone]] = field(default_factory=lambda: Cached[int, list[Zone]](60))
     dns: Cached[str, list[DnsRecord]] = field(default_factory=lambda: Cached[str, list[DnsRecord]](60))
+    # Typing "exam", "examp", "exampl" repeats work; each answer is kept for a few seconds.
+    searches: Cached[str, SearchResult] = field(default_factory=lambda: Cached[str, SearchResult](15, 256))
     names: dict[str, str] = field(default_factory=dict[str, str])
 
     def limiter(self, connection_id: int) -> RateLimiter:
@@ -119,6 +136,7 @@ class Hub:
 
     def forget_dns(self, zone_id: str) -> None:
         self.dns.drop(zone_id)
+        self.searches.clear()
 
 
 def expiry(seconds: int | None) -> datetime | None:
@@ -301,6 +319,27 @@ class Workspace:
             raise UnknownZone
         return await self.client(conn)
 
+    async def clients_for(self, zone_ids: Iterable[str]) -> dict[str, Cloudflare]:
+        """Clients for many zones at once. DB work happens here, so callers can fan out to Cloudflare freely."""
+        wanted = set(zone_ids)
+        links = list(await self.session.scalars(select(ZoneLink).where(ZoneLink.zone_id.in_(wanted))))
+        missing = wanted - {link.zone_id for link in links}
+        if missing:
+            await self.zone_list(refresh=True)
+            links = list(await self.session.scalars(select(ZoneLink).where(ZoneLink.zone_id.in_(wanted))))
+        by_conn: dict[int, Cloudflare] = {}
+        out: dict[str, Cloudflare] = {}
+        for link in links:
+            if link.connection_id not in by_conn:
+                conn = await self.session.get(Connection, link.connection_id)
+                if conn is None:
+                    continue
+                by_conn[link.connection_id] = await self.client(conn)
+            out[link.zone_id] = by_conn[link.connection_id]
+        if len(out) < len(wanted):
+            raise UnknownZone
+        return out
+
     async def zone_name(self, zone_id: str) -> str:
         if zone_id not in self.hub.names:
             self.hub.names[zone_id] = (await self.link(zone_id)).name
@@ -314,6 +353,53 @@ class Workspace:
             return await client.dns_records(zone_id)
 
         return await self.hub.dns.get(zone_id, load, fresh=fresh)
+
+    # ----- search -----
+
+    async def search(self, query: str, max_zones: int = 20, max_records: int = 60) -> SearchResult:
+        """Zones by name and DNS records by name, content or comment, across every connection."""
+        needle = query.strip().lower()
+
+        async def run() -> SearchResult:
+            listing = await self.zone_list()
+            zones = listing.zones
+            clients = await self.clients_for(z.id for z in zones)
+
+            def loader(zone: ZoneEntry) -> Callable[[], Awaitable[list[DnsRecord] | None]]:
+                async def load() -> list[DnsRecord] | None:
+                    try:
+                        return await self.records(zone.id, clients[zone.id])
+                    except (CloudflareError, httpx.HTTPError):
+                        return None
+
+                return load
+
+            record_lists = await gather_limited([loader(z) for z in zones], limit=6)
+            hits: list[RecordHit] = []
+            unavailable = [e.label for e in listing.errors]
+            for zone, records in zip(zones, record_lists, strict=True):
+                if records is None:
+                    unavailable.append(zone.name)
+                    continue
+                hits.extend(
+                    RecordHit(zone.id, zone.name, zone.connection_label, rec)
+                    for rec in records
+                    if needle in rec.name.lower()
+                    or needle in rec.content.lower()
+                    or needle in (rec.comment or "").lower()
+                )
+            hits.sort(
+                key=lambda h: (not h.record.name.lower().startswith(needle), h.zone_name, h.record.name, h.record.type)
+            )
+            return SearchResult(
+                query=query,
+                zones=[z for z in zones if needle in z.name.lower()][:max_zones],
+                records=hits[:max_records],
+                total_records=len(hits),
+                unavailable=unavailable,
+            )
+
+        return await self.hub.searches.get(needle, run)
 
     # ----- activity -----
 
