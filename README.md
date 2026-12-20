@@ -293,6 +293,10 @@ Tests use the `cf_dash_test` database by default. Point them somewhere else with
 
 After changing anything in `static/`, bump `CACHE` in `static/sw.js` so browsers pick up the new files.
 
+## Plans
+
+See [PLANS.md](PLANS.md) for what might come next.
+
 ## Credits
 
 - Liquid Glass uses the [Liquid Glass Navbar](https://github.com/soheab-com/liquid-glass-navbar/tree/8151d736f801d3b3ea2880a54657630884ff76ef) build in `static/vendor/navbar`, under the MPL-2.0 license included there.
