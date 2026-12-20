@@ -26,6 +26,8 @@ const ICONS = {
   code: '<svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v7"/></svg>',
   tunnel: '<svg viewBox="0 0 24 24"><path d="M3 20V11a9 9 0 0 1 18 0v9M7 20v-8a5 5 0 0 1 10 0v8M3 20h18"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.1" stroke-width="2.4"/></svg>',
+  plug: '<svg viewBox="0 0 24 24"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7ZM12 17v5"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
 };
 // Icons are decorative; buttons carry their own text or aria-label.
@@ -346,6 +348,7 @@ async function quickActions(z, onDone) {
     ["pause", ICONS.cloud, z.paused ? "Resume Cloudflare" : "Pause Cloudflare",
       z.paused ? "Proxy, cache and protection come back." : "Traffic goes straight to your server. Its IP becomes visible.",
       z.paused ? `Resume Cloudflare for ${z.name}?` : `Pause Cloudflare for ${z.name}? Your server's IP becomes visible.`],
+    ["info", ICONS.info, "Domain info", "Registrar, expiry, name servers and technical details", null],
     ["audit", ICONS.log, "Audit log", "Every change made to this domain through cf-dash", null],
   ];
   box.innerHTML = `<ul class="card list quick-actions">${actions.map(([key, icon, label, help]) => `
@@ -363,6 +366,7 @@ async function quickActions(z, onDone) {
     try {
       switch (key) {
         case "pin": closeSheet(); await setPinned(z, !z.pinned); break;
+        case "info": domainInfo(z, s); return;
         case "audit": closeSheet(); go(`#/audit?zone=${encodeURIComponent(z.name)}`); return;
         case "purge": await api(`zones/${z.id}/purge`, { method: "POST", body: { everything: true } }); toast("Cache purged"); closeSheet(); break;
         case "uam": if (await saveSetting(z, "security_level", ua ? "medium" : "under_attack")) closeSheet(); break;
@@ -410,7 +414,7 @@ async function renderZones(refresh = false) {
       <a class="btn" href="#/tools">${ICONS.dns} Bulk tools</a>
       <a class="btn" href="#/tunnels">${ICONS.tunnel} Tunnels</a>
       <a class="btn" href="#/audit">${ICONS.log} Audit log</a>
-      <button class="btn" id="settings-btn">${ICONS.gear} Connections</button>
+      <button class="btn" id="settings-btn">${ICONS.plug} Connections</button>
     </div>`;
   const draw = () => {
     const q = $("#zq").value.trim().toLowerCase();
@@ -1751,6 +1755,118 @@ async function loadEvents(z, container) {
     if (b) eventSheet(z, events[+b.dataset.ev], (ip) => { ipFilter = ip; shown = EVENTS_PAGE; draw(); container.scrollIntoView({ block: "start" }); });
   };
   draw();
+}
+
+// domain info
+
+const SSL_NAMES = { off: "Off", flexible: "Flexible", full: "Full", strict: "Full (strict)" };
+
+function longDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d) ? esc(iso) : `<time datetime="${esc(iso)}">${esc(d.toLocaleDateString(undefined, { dateStyle: "medium" }))}</time>`;
+}
+
+function untilText(iso) {
+  const days = Math.round((new Date(iso) - Date.now()) / 864e5);
+  if (isNaN(days)) return "";
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  return Math.abs(days) >= 60 ? rtf.format(Math.round(days / 30.4), "month") : rtf.format(days, "day");
+}
+
+function domainInfo(z, s = {}) {
+  const row = (term, value, mono = false) => value ? `<dt>${term}</dt><dd${mono ? ' class="mono"' : ""}>${value}</dd>` : "";
+  const copyable = (value) => `<span class="id-copy"><span class="mono" title="${esc(value)}">${esc(value)}</span><button class="btn small" type="button" data-copy="${esc(value)}">${ICONS.copy} Copy<span class="visually-hidden"> ${esc(value)}</span></button></span>`;
+  const list = (items) => items?.length ? `<ul class="plain mono">${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  const setting = (key, names = { on: "On", off: "Off" }) => s[key] ? esc(names[s[key].value] ?? String(s[key].value)) : "";
+  const status = { active: "Active", pending: "Waiting for name servers", initializing: "Setting up", moved: "Moved away", deleted: "Deleted", deactivated: "Deactivated" }[z.status] || z.status;
+  const setup = { full: "Full (Cloudflare runs DNS)", partial: "Partial (CNAME setup)", secondary: "Secondary DNS" }[z.type] || z.type;
+  openSheet(`<h2 id="sheet-title">${esc(z.name)}</h2>
+    <div class="form domain-info">
+      <h3 class="section-title">Cloudflare</h3>
+      <dl class="detail">
+        ${row("Status", esc(status) + (z.paused ? " · paused" : ""))}
+        ${row("Setup", esc(setup))}
+        ${row("Plan", esc(z.plan?.name || ""))}
+        ${row("Account", esc(z.account?.name || ""))}
+        ${row("Added", longDate(z.activated_on))}
+        ${row("Last changed", longDate(z.modified_on))}
+        ${row("Zone ID", copyable(z.id))}
+        ${row("Account ID", z.account?.id ? copyable(z.account.id) : "")}
+      </dl>
+      <h3 class="section-title">Name servers</h3>
+      <dl class="detail">
+        ${row("Cloudflare", list(z.name_servers))}
+        ${row("Before Cloudflare", list(z.original_name_servers))}
+      </dl>
+      <h3 class="section-title">Registration</h3>
+      <div id="info-reg" aria-busy="true">${loadingRows(2)}</div>
+      <h3 class="section-title">DNS</h3>
+      <div id="info-dns" aria-busy="true">${loadingRows(1)}</div>
+      <h3 class="section-title">HTTPS and protocols</h3>
+      <dl class="detail">
+        ${row("SSL mode", setting("ssl", SSL_NAMES))}
+        ${row("Minimum TLS", s.min_tls_version ? "TLS " + esc(s.min_tls_version.value) : "")}
+        ${row("TLS 1.3", setting("tls_1_3", { on: "On", off: "Off", zrt: "On with 0-RTT" }))}
+        ${row("Always HTTPS", setting("always_use_https"))}
+        ${row("HTTP/3", setting("http3"))}
+        ${row("0-RTT", setting("0rtt"))}
+        ${row("IPv6", setting("ipv6"))}
+        ${row("Brotli", setting("brotli"))}
+        ${row("Early Hints", setting("early_hints"))}
+      </dl>
+      <a class="btn block" href="https://dash.cloudflare.com/${esc(z.account?.id || "")}/${esc(z.name)}" target="_blank" rel="noopener">${ICONS.ext} Open on Cloudflare<span class="visually-hidden"> (opens in a new tab)</span></a>
+    </div>`);
+  const box = sheet.querySelector(".domain-info");
+  box.onclick = (e) => {
+    const copy = e.target.closest("[data-copy]");
+    if (copy) copyText(copy.dataset.copy);
+  };
+  const fill = (id, html) => {
+    const el = $(id, box);
+    if (!el?.isConnected) return;
+    el.removeAttribute("aria-busy");
+    el.innerHTML = html;
+  };
+  api(`zones/${z.id}/registration`).then((r) => {
+    if (!r.found) return fill("#info-reg", '<p class="hint">The registry for this domain doesn\'t publish RDAP data, so registrar and dates aren\'t available.</p>');
+    const mine = new Set((z.name_servers || []).map((n) => n.toLowerCase()));
+    const pointed = r.name_servers.length ? r.name_servers.every((n) => mine.has(n)) : null;
+    const expires = r.expires ? `${longDate(r.expires)} <span class="hint">${esc(untilText(r.expires))}</span>` : "";
+    fill("#info-reg", `<dl class="detail">
+      ${row("Registrar", r.registrar ? (r.registrar_url ? `<a href="${esc(r.registrar_url)}" target="_blank" rel="noopener">${esc(r.registrar)}<span class="visually-hidden"> (opens in a new tab)</span></a>` : esc(r.registrar)) : "")}
+      ${row("Registered", longDate(r.created))}
+      ${row("Expires", expires)}
+      ${row("Updated", longDate(r.updated))}
+      ${row("Name servers", pointed === null ? "" : pointed ? '<span class="badge good">Point to Cloudflare</span>' : `<span class="badge warn">Not Cloudflare's</span>${list(r.name_servers)}`)}
+      ${row("DNSSEC", r.dnssec_signed === null ? "" : r.dnssec_signed ? "Signed at the registry" : "Not signed at the registry")}
+      ${row("Registry status", list(r.statuses))}
+    </dl>`);
+  }).catch((err) => { if (err.name !== "AbortError") fill("#info-reg", `<p class="hint">Couldn't look this up: ${esc(err.message)}</p>`); });
+  Promise.allSettled([
+    state.dns[z.id] ? Promise.resolve(state.dns[z.id]) : api(`zones/${z.id}/dns`).then((d) => (state.dns[z.id] = d)),
+    api(`zones/${z.id}/dnssec`),
+  ]).then(([dns, sec]) => {
+    let html = "";
+    if (dns.status === "fulfilled") {
+      const records = dns.value;
+      const counts = {};
+      for (const r of records) counts[r.type] = (counts[r.type] || 0) + 1;
+      const types = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${esc(t)} ${n}`).join(" · ");
+      const proxied = records.filter((r) => r.proxied).length;
+      const mail = records.filter((r) => r.type === "MX").map((r) => r.content);
+      const txt = records.filter((r) => r.type === "TXT" && r.name === z.name).map((r) => r.content.replace(/^"|"$/g, ""));
+      const spf = txt.some((t) => t.startsWith("v=spf1"));
+      const dmarc = records.some((r) => r.type === "TXT" && r.name === `_dmarc.${z.name}`);
+      html += row("Records", `${records.length}${types ? ` <span class="hint">${types}</span>` : ""}`);
+      html += row("Proxied", `${proxied} of ${records.filter((r) => PROXIABLE.has(r.type)).length} proxiable`);
+      html += row("Mail", mail.length ? list(mail) : "No MX records");
+      html += row("SPF · DMARC", `${spf ? "SPF set" : "No SPF"} · ${dmarc ? "DMARC set" : "No DMARC"}`);
+      html += row("CAA", records.some((r) => r.type === "CAA") ? "Restricts certificate issuers" : "Any CA may issue");
+    } else if (dns.reason?.name !== "AbortError") html += row("Records", `Couldn't load: ${esc(dns.reason.message)}`);
+    if (sec.status === "fulfilled") html += row("DNSSEC", esc({ active: "On", pending: "Waiting for DS at registrar", disabled: "Off" }[sec.value.status] || sec.value.status));
+    fill("#info-dns", `<dl class="detail">${html}</dl>`);
+  });
 }
 
 function eventSheet(z, ev, filterByIp) {

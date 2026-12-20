@@ -1,8 +1,8 @@
 /* One browser-local settings surface shared by every design. */
 #looks { width: min(480px, calc(100% - 24px)); max-height: 92dvh; padding: 20px; overscroll-behavior: contain; }
-#looks h2 { font-size: 26px; letter-spacing: -.035em; }
+#looks h2 { font-size: 1.625rem; letter-spacing: -.035em; }
 #looks [role=tablist] { display: grid; grid-template-columns: .85fr 1.15fr 1.12fr; background: var(--chip); padding: 3px; border-radius: 22px; }
-#looks [role=tab] { font-size: clamp(12px,3.3vw,15px); height: 39px; border: 0; border-radius: 24px; padding: 0; background: transparent; font-weight: 550; }
+#looks [role=tab] { font-size: clamp(0.75rem,3.3vw,0.9375rem); height: 39px; border: 0; border-radius: 24px; padding: 0; background: transparent; font-weight: 550; }
 #looks [role=tab][aria-selected=true] { background: var(--card); box-shadow: 0 1px 5px #0001; font-weight: 700; }
 #looks [role=tab]:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 #looks [role=tabpanel] { min-height: 235px; }
@@ -12,20 +12,20 @@
 #looks .actions .btn { padding-inline: 8px; }
 #looks #storage-note { color: var(--text); }
 #looks .wall-options { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
-.wall-options button { background: var(--bg); border: 2px solid transparent; border-radius: 16px; padding: 4px 4px 6px; font-size: 13px; font-weight: 600; }
+.wall-options button { background: var(--bg); border: 2px solid transparent; border-radius: 16px; padding: 4px 4px 6px; font-size: 0.8125rem; font-weight: 600; }
 .wall-options button[aria-pressed=true] { border-color: var(--orange); }
 .wall-options span { display: grid; place-items: center; aspect-ratio: 1.36; background-size: cover; background-position: center; border-radius: 11px; margin-bottom: 4px; }
 .wall-options [data-image=off] span { background: var(--chip); }
-.wall-options [data-image=off] span::after { content: "∅"; font: 25px system-ui; color: var(--muted); }
-.wall-options [data-image=custom] span::after { content: "+"; border-radius: 50%; width: 30px; background: var(--card); font: 24px/30px system-ui; }
+.wall-options [data-image=off] span::after { content: "∅"; font: 1.5625rem system-ui; color: var(--muted); }
+.wall-options [data-image=custom] span::after { content: "+"; border-radius: 50%; width: 30px; background: var(--card); font: 1.5rem/1.875rem system-ui; }
 #photo-controls { display: flex; justify-content: space-between; gap: 6px; }
-#photo-controls button { border: 0; height: 42px; color: var(--blue); background: transparent; font-size: 14px; }
+#photo-controls button { border: 0; height: 42px; color: var(--blue); background: transparent; font-size: 0.875rem; }
 #photo-controls #remove-photo { color: var(--bad); }
-#softness { display: flex; gap: 12px; align-items: center; margin-top: 12px; font-size: 14px; font-weight: 600; }
+#softness { display: flex; gap: 12px; align-items: center; margin-top: 12px; font-size: 0.875rem; font-weight: 600; }
 #softness input { flex: 1; min-width: 0; height: 34px; }
 @media (max-width: 370px) {
   #looks { padding: 16px 12px; }
-  #looks [role=tab] { font-size: 11.5px; }
+  #looks [role=tab] { font-size: 0.7188rem; }
 }
 
 .wallpaper { position: fixed; inset: -36px; pointer-events: none; z-index: -1; background-position: center; background-size: cover; filter: blur(var(--wall-blur,0px)); }
@@ -41,3 +41,21 @@ body { isolation: isolate; }
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
   .wallpaper { display: none; }
 }
+
+/* Appearance mode, text size and zoom. */
+.mode-pick { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--chip); padding: 3px; border-radius: 22px; }
+.mode-pick button { min-height: 2.4rem; border: 0; border-radius: 20px; background: transparent; font-weight: 550; font-size: .9375rem; }
+.mode-pick button[aria-pressed=true] { background: var(--card); box-shadow: 0 1px 5px #0001; font-weight: 700; }
+#accents small { display: block; margin-top: 10px; color: var(--muted); font-size: .8125rem; }
+.text-size { display: flex; align-items: center; gap: 12px; }
+.text-size input { flex: 1; min-width: 0; height: 34px; }
+.text-size .small-a { font-size: .8125rem; font-weight: 600; }
+.text-size .big-a { font-size: 1.375rem; font-weight: 600; }
+.text-size-name { margin: 2px 0 0; text-align: center; color: var(--muted); font-size: .875rem; }
+.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 6px; }
+.toggle-row b { display: block; font-weight: 600; }
+.toggle-row small { display: block; color: var(--muted); font-size: .8125rem; }
+.toggle-row .switch { flex: none; }
+
+/* With zoom off, the page pans but never pinches or double-tap zooms. Zero specificity keeps component rules winning. */
+:where(:root[data-zoom=off], :root[data-zoom=off] *) { touch-action: pan-x pan-y; }

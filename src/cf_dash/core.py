@@ -33,6 +33,7 @@ from .cloudflare import (
 )
 from .config import Settings
 from .models import Change, Connection, ZoneLink, orm_registry
+from .rdap import Registration
 
 Source = Literal["web", "mcp"]
 
@@ -160,6 +161,8 @@ class Hub:
     searches: Cached[str, SearchResult] = field(default_factory=lambda: Cached[str, SearchResult](15, 256))
     names: dict[str, str] = field(default_factory=dict[str, str])
     status: Cached[str, StatusSummary] = field(default_factory=lambda: Cached[str, StatusSummary](120, 4))
+    # Registry facts barely change; six hours keeps RDAP servers happy.
+    registrations: Cached[str, Registration] = field(default_factory=lambda: Cached[str, Registration](6 * 3600, 256))
     # Extra security event fields Cloudflare accepted last time, so later queries skip the probing.
     event_fields: tuple[str, ...] = EVENT_EXTRAS
 

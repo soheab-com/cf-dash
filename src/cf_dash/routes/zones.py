@@ -31,6 +31,7 @@ from ..cloudflare import (
 from ..core import Workspace, ZoneEntry, ZoneList, needs
 from ..models import RecentPurge
 from ..purge import LABELS, PER_REQUEST, RECENT_KEEP, PurgeKind, PurgeOption, options, prepare
+from ..rdap import Registration, lookup
 from ..redirects import RedirectOut, SimpleRedirect, describe, to_rule
 from .deps import HEX32, Ok, RecordId, RuleId, ZoneId, provide_cf
 
@@ -187,6 +188,18 @@ class ZoneController(Controller):
         return ZoneEntry(
             **msgspec.structs.asdict(z), connection_id=conn.id, connection_label=conn.label, pinned=link.pinned
         )
+
+    @get("/registration")
+    async def registration(
+        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, workspace: NamedDependency[Workspace]
+    ) -> Registration:
+        """Registrar, dates and registry status from public RDAP. Failed lookups aren't kept."""
+        name = (await cf.zone(zone_id)).name
+        cache = workspace.hub.registrations
+        info = await cache.get(name, lambda: lookup(workspace.hub.http, name))
+        if not info.found:
+            cache.drop(name)
+        return info
 
     # dns
 

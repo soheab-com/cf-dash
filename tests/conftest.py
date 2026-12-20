@@ -124,6 +124,32 @@ class FakeCloudflare:
             ],
         }
         self.fight_mode = {ZONE: False, ZONE2: False}
+        self.rdap_calls = 0
+        self.rdap = {
+            "example.com": {
+                "objectClassName": "domain",
+                "ldhName": "EXAMPLE.COM",
+                "status": ["client transfer prohibited", "server delete prohibited"],
+                "events": [
+                    {"eventAction": "registration", "eventDate": "1995-08-14T04:00:00Z"},
+                    {"eventAction": "expiration", "eventDate": "2027-08-13T04:00:00Z"},
+                    {"eventAction": "last changed", "eventDate": "2026-08-14T07:01:39Z"},
+                ],
+                "entities": [
+                    {
+                        "objectClassName": "entity",
+                        "roles": ["registrar"],
+                        "vcardArray": [
+                            "vcard",
+                            [["version", {}, "text", "4.0"], ["fn", {}, "text", "Example Registrar, Inc."]],
+                        ],
+                        "links": [{"href": "https://registrar.test", "rel": "about"}],
+                    }
+                ],
+                "nameservers": [{"ldhName": "ADA.NS.CLOUDFLARE.COM."}, {"ldhName": "BOB.NS.CLOUDFLARE.COM"}],
+                "secureDNS": {"delegationSigned": False},
+            }
+        }
         self.tunnel_config = {
             "ingress": [
                 {"hostname": "app.example.com", "service": "http://localhost:8080"},
@@ -136,6 +162,14 @@ class FakeCloudflare:
         return f"{self.counter:032x}"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "rdap.org":
+            self.rdap_calls += 1
+            name = request.url.path.removeprefix("/domain/")
+            if name not in self.rdap:
+                return httpx.Response(404, json={"errorCode": 404})
+            return httpx.Response(302, headers={"location": f"https://rdap.registry.test/domain/{name}"})
+        if request.url.host == "rdap.registry.test":
+            return httpx.Response(200, json=self.rdap[request.url.path.removeprefix("/domain/")])
         if request.url.host == "www.cloudflarestatus.com":
             self.status_calls += 1
             if self.status is None:
