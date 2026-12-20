@@ -26,20 +26,25 @@ def test_custom_rule_is_not_simple():
     rule = Rule(
         expression='(ip.src.country eq "GB")',
         action="redirect",
-        action_parameters=RedirectParams(from_value=FromValue(target_url=TargetUrl(expression='concat("https://", http.host)'))),
+        action_parameters=RedirectParams(
+            from_value=FromValue(target_url=TargetUrl(expression='concat("https://", http.host)'))
+        ),
     )
     out = describe(rule)
     assert out.simple is None
     assert out.target == 'concat("https://", http.host)'
 
 
-@pytest.mark.parametrize("bad", [
-    {"host": 'x" or true or "', "target": "https://a.b"},
-    {"host": "a.com", "target": "javascript:alert(1)"},
-    {"host": "a.com", "target": "https://a.b", "path": 'no-slash'},
-    {"host": "a.com", "target": "https://a.b", "path": '/x" or "1'},
-    {"host": "a.com", "target": "https://a.b", "status_code": 200},
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"host": 'x" or true or "', "target": "https://a.b"},
+        {"host": "a.com", "target": "javascript:alert(1)"},
+        {"host": "a.com", "target": "https://a.b", "path": "no-slash"},
+        {"host": "a.com", "target": "https://a.b", "path": '/x" or "1'},
+        {"host": "a.com", "target": "https://a.b", "status_code": 200},
+    ],
+)
 def test_rejects_unsafe_input(bad):
     with pytest.raises(msgspec.ValidationError):
         msgspec.convert(bad, SimpleRedirect)

@@ -246,7 +246,9 @@ class Cloudflare:
         self.http = http
         self.headers = {"Authorization": f"Bearer {token}"}
 
-    async def _send(self, method: str, path: str, *, json: Any = None, params: Mapping[str, Any] | None = None) -> httpx.Response:
+    async def _send(
+        self, method: str, path: str, *, json: Any = None, params: Mapping[str, Any] | None = None
+    ) -> httpx.Response:
         content = msgspec.json.encode(json) if json is not None else None
         headers = {**self.headers, "Content-Type": "application/json"} if content else self.headers
         resp = await self.http.request(method, API + path, content=content, params=params, headers=headers)
@@ -259,7 +261,9 @@ class Cloudflare:
             raise CloudflareError(resp.status_code, message)
         return resp
 
-    async def call[T](self, method: str, path: str, type_: type[T], *, json: Any = None, params: Mapping[str, Any] | None = None) -> T:
+    async def call[T](
+        self, method: str, path: str, type_: type[T], *, json: Any = None, params: Mapping[str, Any] | None = None
+    ) -> T:
         resp = await self._send(method, path, json=json, params=params)
         env = msgspec.json.decode(resp.content, type=Envelope[type_])  # type: ignore[valid-type]
         if not env.success:
@@ -319,9 +323,14 @@ class Cloudflare:
         variables = {"zone": zone_id, "since": since}
         if until:
             variables["until"] = until
-        resp = await self._send("POST", "/graphql", json={
-            "query": HOURLY_QUERY if until else ANALYTICS_QUERY, "variables": variables,
-        })
+        resp = await self._send(
+            "POST",
+            "/graphql",
+            json={
+                "query": HOURLY_QUERY if until else ANALYTICS_QUERY,
+                "variables": variables,
+            },
+        )
         body = msgspec.json.decode(resp.content, type=GraphQLResponse)
         if body.errors:
             raise CloudflareError(400, body.errors[0].message)
@@ -334,13 +343,17 @@ class Cloudflare:
 
     # ssl
     async def certificate_packs(self, zone_id: str) -> list[CertificatePack]:
-        return await self.call("GET", f"/zones/{zone_id}/ssl/certificate_packs", list[CertificatePack], params={"status": "all"})
+        return await self.call(
+            "GET", f"/zones/{zone_id}/ssl/certificate_packs", list[CertificatePack], params={"status": "all"}
+        )
 
     async def dnssec(self, zone_id: str) -> Dnssec:
         return await self.call("GET", f"/zones/{zone_id}/dnssec", Dnssec)
 
     async def set_dnssec(self, zone_id: str, on: bool) -> Dnssec:
-        return await self.call("PATCH", f"/zones/{zone_id}/dnssec", Dnssec, json={"status": "active" if on else "disabled"})
+        return await self.call(
+            "PATCH", f"/zones/{zone_id}/dnssec", Dnssec, json={"status": "active" if on else "disabled"}
+        )
 
     async def import_dns(self, zone_id: str, filename: str, data: bytes, proxied: bool) -> ImportResult:
         resp = await self.http.post(
@@ -360,7 +373,9 @@ class Cloudflare:
 
     async def firewall_ruleset(self, zone_id: str) -> dict:
         try:
-            return await self.call("GET", f"/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint", dict)
+            return await self.call(
+                "GET", f"/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint", dict
+            )
         except CloudflareError as exc:
             if exc.status == 404:
                 return {}
@@ -377,14 +392,24 @@ class Cloudflare:
         elif current:
             await self.call("POST", f"{path}/{current['id']}/rules", dict, json=rule)
         else:
-            await self.call("POST", path, dict, json={
-                "name": "Custom rules", "kind": "zone", "phase": "http_request_firewall_custom", "rules": [rule],
-            })
+            await self.call(
+                "POST",
+                path,
+                dict,
+                json={
+                    "name": "Custom rules",
+                    "kind": "zone",
+                    "phase": "http_request_firewall_custom",
+                    "rules": [rule],
+                },
+            )
 
     # redirect rules (single redirects live in the zone's dynamic redirect entry point ruleset)
     async def redirect_rules(self, zone_id: str) -> list[Rule]:
         try:
-            return (await self.call("GET", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset)).rules
+            return (
+                await self.call("GET", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset)
+            ).rules
         except CloudflareError as exc:
             if exc.status == 404:
                 return []
@@ -392,14 +417,18 @@ class Cloudflare:
 
     async def put_redirect_rules(self, zone_id: str, rules: list[Rule]) -> list[Rule]:
         body = {"rules": [msgspec.to_builtins(r) for r in rules]}
-        return (await self.call("PUT", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset, json=body)).rules
+        return (
+            await self.call("PUT", f"/zones/{zone_id}/rulesets/phases/{REDIRECT_PHASE}/entrypoint", Ruleset, json=body)
+        ).rules
 
     # tokens
     async def verify_token(self) -> TokenStatus:
         return await self.call("GET", "/user/tokens/verify", TokenStatus)
 
 
-async def exchange_code(http: httpx.AsyncClient, *, client_id: str, client_secret: str, form: dict[str, str]) -> OAuthTokens:
+async def exchange_code(
+    http: httpx.AsyncClient, *, client_id: str, client_secret: str, form: dict[str, str]
+) -> OAuthTokens:
     resp = await http.post(OAUTH_TOKEN, data={**form, "client_id": client_id, "client_secret": client_secret})
     if resp.is_error:
         raise CloudflareError(resp.status_code, f"OAuth token request failed: {resp.text[:200]}")

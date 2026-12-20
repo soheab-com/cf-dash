@@ -57,11 +57,13 @@ def to_rule(r: SimpleRedirect, rule_id: str | None = None) -> Rule:
         action="redirect",
         description=r.description or f"{r.host}{r.path or ''} → {r.target}",
         enabled=r.enabled,
-        action_parameters=RedirectParams(from_value=FromValue(
-            target_url=TargetUrl(value=r.target),
-            status_code=r.status_code,
-            preserve_query_string=r.preserve_query,
-        )),
+        action_parameters=RedirectParams(
+            from_value=FromValue(
+                target_url=TargetUrl(value=r.target),
+                status_code=r.status_code,
+                preserve_query_string=r.preserve_query,
+            )
+        ),
     )
 
 
@@ -72,11 +74,20 @@ def describe(rule: Rule) -> RedirectOut:
     m = _SIMPLE.match(rule.expression.strip())
     if m and fv and target:
         simple = SimpleRedirect(
-            host=m["host"], path=m["path"], target=target, status_code=fv.status_code,
-            preserve_query=fv.preserve_query_string, description=rule.description, enabled=rule.enabled,
+            host=m["host"],
+            path=m["path"],
+            target=target,
+            status_code=fv.status_code,
+            preserve_query=fv.preserve_query_string,
+            description=rule.description,
+            enabled=rule.enabled,
         )
     return RedirectOut(
-        id=rule.id, description=rule.description, enabled=rule.enabled, expression=rule.expression,
-        simple=simple, target=target or (fv.target_url.expression if fv else None),
+        id=rule.id,
+        description=rule.description,
+        enabled=rule.enabled,
+        expression=rule.expression,
+        simple=simple,
+        target=target or (fv.target_url.expression if fv else None),
         status_code=fv.status_code if fv else None,
     )

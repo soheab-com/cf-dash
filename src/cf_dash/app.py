@@ -13,6 +13,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -28,7 +29,7 @@ from advanced_alchemy.extensions.litestar import (
     providers,
 )
 from litestar import Controller, Litestar, MediaType, Request, Response, delete, get, patch, post
-from litestar.datastructures import State
+from litestar.datastructures import State, UploadFile
 from litestar.di import NamedDependency, Provide
 from litestar.exceptions import HTTPException, NotFoundException, PermissionDeniedException
 from litestar.middleware import ASGIMiddleware
@@ -38,34 +39,46 @@ from litestar.static_files import create_static_files_router
 from litestar.types import ASGIApp, Receive, Scope, Send
 
 from . import cloudflare as cfapi
-from dataclasses import dataclass
-
-from litestar.datastructures import UploadFile
-
 from .cloudflare import (
     CertificatePack,
     Cloudflare,
     CloudflareError,
     DayGroup,
-    Dnssec,
     DnsRecord,
+    Dnssec,
     ImportResult,
     NotConnected,
     Zone,
     ZoneSetting,
 )
-from .redirects import RedirectOut, SimpleRedirect, describe, to_rule
 from .config import Settings, get_settings
 from .models import Change, ChangeService, Connection, ConnectionService
+from .redirects import RedirectOut, SimpleRedirect, describe, to_rule
 
 STATIC = Path(__file__).resolve().parents[2] / "static"
 
-SETTINGS = frozenset({
-    "ssl", "always_use_https", "min_tls_version", "automatic_https_rewrites", "tls_1_3",
-    "security_level", "development_mode", "cache_level", "browser_cache_ttl", "ipv6",
-    "browser_check", "email_obfuscation", "hotlink_protection",
-    "brotli", "early_hints", "http3", "0rtt", "always_online",
-})
+SETTINGS = frozenset(
+    {
+        "ssl",
+        "always_use_https",
+        "min_tls_version",
+        "automatic_https_rewrites",
+        "tls_1_3",
+        "security_level",
+        "development_mode",
+        "cache_level",
+        "browser_cache_ttl",
+        "ipv6",
+        "browser_check",
+        "email_obfuscation",
+        "hotlink_protection",
+        "brotli",
+        "early_hints",
+        "http3",
+        "0rtt",
+        "always_online",
+    }
+)
 
 # Permissions for the pre-filled "create token" link. Keys from Cloudflare's token template docs.
 TOKEN_PERMISSIONS = [
@@ -218,7 +231,9 @@ class ConnectionController(Controller):
     tags = ["connection"]
 
     @get()
-    async def show(self, connection: NamedDependency[Connection | None], settings: NamedDependency[Settings]) -> ConnectionOut:
+    async def show(
+        self, connection: NamedDependency[Connection | None], settings: NamedDependency[Settings]
+    ) -> ConnectionOut:
         keys = quote(msgspec.json.encode(TOKEN_PERMISSIONS).decode())
         token_url = (
             "https://dash.cloudflare.com/profile/api-tokens"
@@ -234,7 +249,9 @@ class ConnectionController(Controller):
         )
 
     @post("/token")
-    async def save_token(self, data: JSONBody[TokenIn], state: State, connection_service: NamedDependency[ConnectionService]) -> Ok:
+    async def save_token(
+        self, data: JSONBody[TokenIn], state: State, connection_service: NamedDependency[ConnectionService]
+    ) -> Ok:
         cf = Cloudflare(state.http, data.token.strip())
         try:
             status = await cf.verify_token()
@@ -250,16 +267,23 @@ class ConnectionController(Controller):
 
     @delete(status_code=200)
     async def disconnect(
-        self, state: State, settings: NamedDependency[Settings], connection: NamedDependency[Connection | None], connection_service: NamedDependency[ConnectionService]
+        self,
+        state: State,
+        settings: NamedDependency[Settings],
+        connection: NamedDependency[Connection | None],
+        connection_service: NamedDependency[ConnectionService],
     ) -> Ok:
         if connection and connection.kind == "oauth":
             # Best effort: the local copy goes either way.
             try:
-                await state.http.post(cfapi.OAUTH_REVOKE, data={
-                    "token": connection.refresh_token or connection.access_token,
-                    "client_id": settings.oauth.client_id,
-                    "client_secret": settings.oauth.client_secret,
-                })
+                await state.http.post(
+                    cfapi.OAUTH_REVOKE,
+                    data={
+                        "token": connection.refresh_token or connection.access_token,
+                        "client_id": settings.oauth.client_id,
+                        "client_secret": settings.oauth.client_secret,
+                    },
+                )
             except httpx.HTTPError:
                 pass
         await connection_service.delete_where()
@@ -282,15 +306,17 @@ class OAuthController(Controller):
         for k in [k for k, (_, t) in pending.items() if t < now]:
             del pending[k]
         pending[key] = (verifier, now + 600)
-        query = urlencode({
-            "response_type": "code",
-            "client_id": settings.oauth.client_id,
-            "redirect_uri": f"{settings.origin}/oauth/callback",
-            "scope": " ".join(settings.oauth.scopes),
-            "state": key,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-        })
+        query = urlencode(
+            {
+                "response_type": "code",
+                "client_id": settings.oauth.client_id,
+                "redirect_uri": f"{settings.origin}/oauth/callback",
+                "scope": " ".join(settings.oauth.scopes),
+                "state": key,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
         return Redirect(f"{cfapi.OAUTH_AUTHORIZE}?{query}")
 
     @get("/callback")
@@ -320,13 +346,15 @@ class OAuthController(Controller):
             },
         )
         await connection_service.delete_where()
-        await connection_service.create(Connection(
-            kind="oauth",
-            label="Signed in with Cloudflare",
-            access_token=tokens.access_token,
-            refresh_token=tokens.refresh_token,
-            expires_at=_expiry(tokens.expires_in),
-        ))
+        await connection_service.create(
+            Connection(
+                kind="oauth",
+                label="Signed in with Cloudflare",
+                access_token=tokens.access_token,
+                refresh_token=tokens.refresh_token,
+                expires_at=_expiry(tokens.expires_in),
+            )
+        )
         return Redirect(f"{settings.origin}/")
 
 
@@ -351,39 +379,64 @@ class ZoneController(Controller):
 
     @post("/{zone_id:str}/dns")
     async def create_dns(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, data: JSONBody[DnsRecordIn], zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService]
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        data: JSONBody[DnsRecordIn],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> DnsRecord:
         rec = await cf.create_dns(zone_id, msgspec.to_builtins(data))
-        await log_change(change_service, await zone_names.get(cf, zone_id), "dns.create", f"{rec.type} {rec.name} → {rec.content}")
+        await log_change(
+            change_service, await zone_names.get(cf, zone_id), "dns.create", f"{rec.type} {rec.name} → {rec.content}"
+        )
         return rec
 
     @patch("/{zone_id:str}/dns/{record_id:str}")
     async def update_dns(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, record_id: RecordId, data: JSONBody[DnsRecordPatch],
-        zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService],
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        record_id: RecordId,
+        data: JSONBody[DnsRecordPatch],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> DnsRecord:
         body = msgspec.to_builtins(data)
         if not body:
             raise HTTPException(status_code=400, detail="Nothing to change")
         rec = await cf.update_dns(zone_id, record_id, body)
         detail = ", ".join(f"{k} {v}" for k, v in body.items())
-        await log_change(change_service, await zone_names.get(cf, zone_id), "dns.update", f"{rec.type} {rec.name}: {detail}")
+        await log_change(
+            change_service, await zone_names.get(cf, zone_id), "dns.update", f"{rec.type} {rec.name}: {detail}"
+        )
         return rec
 
     @delete("/{zone_id:str}/dns/{record_id:str}", status_code=200)
     async def delete_dns(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, record_id: RecordId, zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService]
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        record_id: RecordId,
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> Ok:
         old = await cf.dns_record(zone_id, record_id)
         await cf.delete_dns(zone_id, record_id)
-        await log_change(change_service, await zone_names.get(cf, zone_id), "dns.delete", f"{old.type} {old.name} → {old.content}")
+        await log_change(
+            change_service, await zone_names.get(cf, zone_id), "dns.delete", f"{old.type} {old.name} → {old.content}"
+        )
         return Ok()
 
     @get("/{zone_id:str}/export", media_type=MediaType.TEXT)
-    async def export_dns(self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, zone_names: NamedDependency[ZoneNames]) -> Response[str]:
+    async def export_dns(
+        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, zone_names: NamedDependency[ZoneNames]
+    ) -> Response[str]:
         text = await cf.export_dns(zone_id)
         name = await zone_names.get(cf, zone_id)
-        return Response(text, media_type=MediaType.TEXT, headers={"Content-Disposition": f'attachment; filename="{name}.zone.txt"'})
+        return Response(
+            text, media_type=MediaType.TEXT, headers={"Content-Disposition": f'attachment; filename="{name}.zone.txt"'}
+        )
 
     # settings
 
@@ -393,8 +446,13 @@ class ZoneController(Controller):
 
     @patch("/{zone_id:str}/settings/{setting:str}")
     async def update_setting(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, setting: FromPath[str], data: JSONBody[SettingIn],
-        zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService],
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        setting: FromPath[str],
+        data: JSONBody[SettingIn],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> ZoneSetting:
         if setting not in SETTINGS:
             raise NotFoundException("Unknown setting")
@@ -406,7 +464,12 @@ class ZoneController(Controller):
 
     @post("/{zone_id:str}/purge", status_code=200)
     async def purge(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, data: JSONBody[PurgeIn], zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService]
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        data: JSONBody[PurgeIn],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> Ok:
         if data.everything:
             await cf.purge(zone_id, {"purge_everything": True})
@@ -421,7 +484,12 @@ class ZoneController(Controller):
 
     @patch("/{zone_id:str}/pause")
     async def pause(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, data: JSONBody[PauseIn], zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService]
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        data: JSONBody[PauseIn],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> Zone:
         z = await cf.set_paused(zone_id, data.paused)
         await log_change(change_service, z.name, "zone", "Cloudflare paused" if data.paused else "Cloudflare resumed")
@@ -439,10 +507,17 @@ class ZoneController(Controller):
 
     @patch("/{zone_id:str}/dnssec")
     async def set_dnssec(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, data: JSONBody[DnssecIn], zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService]
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        data: JSONBody[DnssecIn],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> Dnssec:
         result = await cf.set_dnssec(zone_id, data.enabled)
-        await log_change(change_service, await zone_names.get(cf, zone_id), "setting", f"dnssec → {'on' if data.enabled else 'off'}")
+        await log_change(
+            change_service, await zone_names.get(cf, zone_id), "setting", f"dnssec → {'on' if data.enabled else 'off'}"
+        )
         return result
 
     @post("/{zone_id:str}/import", status_code=200)
@@ -458,7 +533,12 @@ class ZoneController(Controller):
         if len(content) > 1_000_000:
             raise HTTPException(status_code=413, detail="That file is over 1 MB")
         result = await cf.import_dns(zone_id, data.file.filename or "zone.txt", content, data.proxied)
-        await log_change(change_service, await zone_names.get(cf, zone_id), "dns.import", f"{result.recs_added} of {result.total_records_parsed} records added")
+        await log_change(
+            change_service,
+            await zone_names.get(cf, zone_id),
+            "dns.import",
+            f"{result.recs_added} of {result.total_records_parsed} records added",
+        )
         return result
 
     @get("/{zone_id:str}/firewall")
@@ -467,12 +547,20 @@ class ZoneController(Controller):
 
     @post("/{zone_id:str}/firewall")
     async def save_firewall(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, data: JSONBody[FirewallIn],
-        zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService],
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        data: JSONBody[FirewallIn],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> Ok:
         await cf.save_firewall_rule(zone_id, msgspec.to_builtins(data))
-        await log_change(change_service, await zone_names.get(cf, zone_id), "firewall",
-                         f"{data.description} · {data.action} · enabled={data.enabled}")
+        await log_change(
+            change_service,
+            await zone_names.get(cf, zone_id),
+            "firewall",
+            f"{data.description} · {data.action} · enabled={data.enabled}",
+        )
         return Ok()
 
     # redirects
@@ -483,35 +571,65 @@ class ZoneController(Controller):
 
     @post("/{zone_id:str}/redirects")
     async def create_redirect(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, data: JSONBody[SimpleRedirect], zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService]
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        data: JSONBody[SimpleRedirect],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> list[RedirectOut]:
         rules = await cf.redirect_rules(zone_id)
         saved = await cf.put_redirect_rules(zone_id, [*rules, to_rule(data)])
-        await log_change(change_service, await zone_names.get(cf, zone_id), "redirect", f"Added {data.host}{data.path or ''} → {data.target}")
+        await log_change(
+            change_service,
+            await zone_names.get(cf, zone_id),
+            "redirect",
+            f"Added {data.host}{data.path or ''} → {data.target}",
+        )
         return [describe(r) for r in saved]
 
     @patch("/{zone_id:str}/redirects/{rule_id:str}")
     async def update_redirect(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, rule_id: RuleId, data: JSONBody[SimpleRedirect],
-        zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService],
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        rule_id: RuleId,
+        data: JSONBody[SimpleRedirect],
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> list[RedirectOut]:
         rules = await cf.redirect_rules(zone_id)
         if not any(r.id == rule_id for r in rules):
             raise NotFoundException("No such redirect")
         saved = await cf.put_redirect_rules(zone_id, [to_rule(data, rule_id) if r.id == rule_id else r for r in rules])
-        await log_change(change_service, await zone_names.get(cf, zone_id), "redirect", f"Edited {data.host}{data.path or ''} → {data.target}")
+        await log_change(
+            change_service,
+            await zone_names.get(cf, zone_id),
+            "redirect",
+            f"Edited {data.host}{data.path or ''} → {data.target}",
+        )
         return [describe(r) for r in saved]
 
     @delete("/{zone_id:str}/redirects/{rule_id:str}", status_code=200)
     async def delete_redirect(
-        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, rule_id: RuleId, zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService]
+        self,
+        cf: NamedDependency[Cloudflare],
+        zone_id: ZoneId,
+        rule_id: RuleId,
+        zone_names: NamedDependency[ZoneNames],
+        change_service: NamedDependency[ChangeService],
     ) -> list[RedirectOut]:
         rules = await cf.redirect_rules(zone_id)
         gone = next((r for r in rules if r.id == rule_id), None)
         if gone is None:
             raise NotFoundException("No such redirect")
         saved = await cf.put_redirect_rules(zone_id, [r for r in rules if r.id != rule_id])
-        await log_change(change_service, await zone_names.get(cf, zone_id), "redirect", f"Deleted {gone.description or gone.expression}")
+        await log_change(
+            change_service,
+            await zone_names.get(cf, zone_id),
+            "redirect",
+            f"Deleted {gone.description or gone.expression}",
+        )
         return [describe(r) for r in saved]
 
     # analytics
@@ -553,12 +671,16 @@ class ActivityController(Controller):
 
 @get("/", include_in_schema=False, media_type=MediaType.HTML)
 async def index() -> Response[bytes]:
-    return Response((STATIC / "index.html").read_bytes(), media_type=MediaType.HTML, headers={"Cache-Control": "no-cache"})
+    return Response(
+        (STATIC / "index.html").read_bytes(), media_type=MediaType.HTML, headers={"Cache-Control": "no-cache"}
+    )
 
 
 @get("/sw.js", include_in_schema=False)
 async def service_worker() -> Response[bytes]:
-    return Response((STATIC / "sw.js").read_bytes(), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+    return Response(
+        (STATIC / "sw.js").read_bytes(), media_type="text/javascript", headers={"Cache-Control": "no-cache"}
+    )
 
 
 class SameOriginWrites(ASGIMiddleware):
@@ -605,7 +727,12 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
 
     return Litestar(
         route_handlers=[
-            ConnectionController, OAuthController, ZoneController, ActivityController, index, service_worker,
+            ConnectionController,
+            OAuthController,
+            ZoneController,
+            ActivityController,
+            index,
+            service_worker,
             create_static_files_router(path="/static", directories=[STATIC], include_in_schema=False),
         ],
         dependencies={
