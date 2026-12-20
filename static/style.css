@@ -266,3 +266,26 @@ main { max-width: 760px; margin: 0 auto; padding: 8px 16px 24px; }
 }
 .zone .name, .zone .sub, .rec .name, .rec .content { display: block; }
 .cloud:disabled { visibility: hidden; }
+
+/* Custom WAF rules */
+.waf-rule { appearance: none; width: 100%; text-align: left; border: 0; background: transparent; }
+.waf-rule:active { background: var(--chip); }
+.waf-summary { flex: 1; min-width: 0; }
+.waf-summary b {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  overflow-wrap: anywhere; font-size: 15px; font-weight: 600; line-height: 1.35;
+}
+.waf-meta { display: flex; align-items: center; gap: 8px; margin-top: 7px; color: var(--muted); font-size: 13px; }
+.waf-add { margin-top: 12px; }
+.waf-detail { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.waf-detail .field textarea { height: clamp(160px, 30dvh, 360px); font-size: 16px; line-height: 1.4; }
+.waf-detail .field textarea[name="description"] { height: auto; min-height: 0; font-family: inherit; }
+
+.dns-tools { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px 4px; color: var(--muted); font-size: 13px; }
+.dns-tools select, .condition select { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 8px; }
+.rec .content, .rec .name { display: block; }
+.condition { background: var(--bg); border-radius: 12px; padding: 12px; }
+.condition summary { cursor: pointer; font-weight: 600; }
+.condition-fields { display: grid; gap: 12px; margin-top: 12px; grid-template-columns: minmax(0, 1fr); }
+.condition .field { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.condition .field select, .condition .field input { background: var(--card); }

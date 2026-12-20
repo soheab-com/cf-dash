@@ -2,12 +2,12 @@
 
 A phone-first manager for Cloudflare domains. Installable as a PWA.
 
-- DNS records: add, edit, delete, proxy toggle, import and export a BIND zone file
+- DNS records: filter by proxy status, copy values, duplicate, add, edit, delete, proxy toggle, import and export a BIND zone file
 - SSL/TLS: encryption mode, HTTPS options, certificates with expiry, DNSSEC with the DS record to copy
 - Caching: purge everything or by URL, development mode, cache and speed settings
 - Redirects: simple host or path redirects (Cloudflare single redirects); other rules are shown read-only
 - Security: Under Attack mode, security level, Browser Integrity Check, email address obfuscation, and hotlink protection
-- Custom WAF rules under Security require Zone → Zone WAF → Edit. Create or edit simple Block and Managed Challenge rules with Cloudflare expressions. Regex requires Business or Enterprise.
+- Custom WAF rules under Security require Zone → Zone WAF → Edit. Create or edit simple Block and Managed Challenge rules with Cloudflare expressions or the condition builder. Regex requires Business or Enterprise.
 - Overview: traffic analytics, nameservers, pausing Cloudflare, and the changes made through this app
 
 Live at https://soheab.com/private/cf/, owner only (Caddy `forward_auth` to soheab.com's `/private/nav`).

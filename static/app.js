@@ -59,7 +59,7 @@ const state = {
   dns: {},        // id -> records
   redirects: {},  // id -> redirect rules
   settings: {},   // id -> settings
-  dnsFilter: { q: "", type: "All" },
+  dnsFilter: {},
   days: 7,
 };
 
@@ -201,8 +201,10 @@ function connectionSheet() {
       <dt>Since</dt><dd>${new Date(c.connected_at).toLocaleString()}</dd>
     </dl>
     <div class="actions">
+      <button class="btn" id="replace-token">Replace token</button>
       <button class="btn danger" id="disc">Disconnect</button>
     </div>`);
+  $("#replace-token").onclick = () => go("#/token");
   $("#disc").onclick = async () => {
     if (!confirm("Disconnect? The stored credentials are deleted from the server.")) return;
     await api("connection", { method: "DELETE" });
@@ -330,11 +332,18 @@ const shortName = (name, zone) => name === zone ? "@" : name.endsWith("." + zone
 async function zoneDns(z) {
   if (!state.dns[z.id]) state.dns[z.id] = await api(`zones/${z.id}/dns`);
   const records = state.dns[z.id];
+  if (state.dnsFilter.zone !== z.id) state.dnsFilter = { zone: z.id, q: "", type: "All", proxy: "all" };
   const types = ["All", ...new Set(records.map((r) => r.type).sort())];
   if (!types.includes(state.dnsFilter.type)) state.dnsFilter.type = "All";
   view.innerHTML = `
     <label class="search">${ICONS.search}<input id="dq" type="search" placeholder="Search ${records.length} records" value="${esc(state.dnsFilter.q)}" autocomplete="off"></label>
     <div class="chips" id="dt">${types.map((t) => `<button class="chip" data-t="${t}" aria-pressed="${t === state.dnsFilter.type}">${t}</button>`).join("")}</div>
+    <div class="dns-tools">
+      <span id="result-count" aria-live="polite"></span>
+      <select id="proxy-filter" aria-label="Proxy status">
+        <option value="all">All records</option><option value="on">Proxied</option><option value="off">DNS only</option>
+      </select>
+    </div>
     <ul class="card list" id="dl"></ul>
     <div class="actions" style="padding:16px 0">
       <button class="btn" id="import">${ICONS.upload} Import</button>
@@ -342,11 +351,14 @@ async function zoneDns(z) {
     </div>
     <button class="fab" id="add" aria-label="Add record">${ICONS.plus}</button>`;
   const draw = () => {
-    const q = state.dnsFilter.q.toLowerCase();
+    const q = state.dnsFilter.q.trim().toLowerCase();
+    const proxy = state.dnsFilter.proxy;
     const list = records
+      .filter((r) => proxy === "all" || Boolean(r.proxied) === (proxy === "on"))
       .filter((r) => state.dnsFilter.type === "All" || r.type === state.dnsFilter.type)
       .filter((r) => !q || r.name.toLowerCase().includes(q) || r.content.toLowerCase().includes(q) || (r.comment || "").toLowerCase().includes(q))
       .sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
+    $("#result-count").textContent = `${list.length} of ${records.length} records`;
     $("#dl").innerHTML = list.length ? list.map((r) => `
       <li><div class="rec" data-id="${r.id}" role="button" tabindex="0">
         <span class="type">${esc(r.type)}</span>
@@ -357,6 +369,8 @@ async function zoneDns(z) {
         <button class="cloud ${r.proxied ? "on" : ""}" data-proxy="${r.id}" ${r.proxiable ? "" : "disabled"} aria-label="${r.proxied ? "Proxied" : "DNS only"}" title="${r.proxied ? "Proxied through Cloudflare" : "DNS only"}">${ICONS.cloud}</button>
       </div></li>`).join("") : `<li class="empty">${records.length ? "No records match" : "No DNS records yet"}</li>`;
   };
+  $("#proxy-filter").value = state.dnsFilter.proxy;
+  $("#proxy-filter").onchange = e => { state.dnsFilter.proxy = e.target.value; draw(); };
   $("#dq").oninput = (e) => { state.dnsFilter.q = e.target.value; draw(); };
   $("#dt").onclick = (e) => {
     const b = e.target.closest("[data-t]"); if (!b) return;
@@ -387,14 +401,16 @@ async function zoneDns(z) {
   draw();
 }
 
-function recordSheet(z, rec, redraw) {
-  const r = rec || { type: "A", name: "", content: "", ttl: 1, proxied: true, priority: 10, comment: "" };
+function recordSheet(z, rec, redraw, draft = null) {
+  const r = rec || draft || { type: "A", name: "", content: "", ttl: 1, proxied: true, priority: 10, comment: "" };
+  const ttls = TTLS.some(([v]) => v === r.ttl) ? TTLS : [...TTLS, [r.ttl, `${r.ttl} seconds`]];
   openSheet(`
-    <h2>${rec ? "Edit record" : "Add record"}</h2>
+    <h2>${rec ? "Edit record" : draft ? "Duplicate record" : "Add record"}</h2>
+    ${rec ? '<div class="actions"><button class="btn" id="copy-value">Copy value</button><button class="btn" id="duplicate">Duplicate</button></div>' : ""}
     <form class="form" id="rf" autocomplete="off">
       <div class="two">
         <label class="field"><span>Type</span><select name="type">${RECORD_TYPES.map((t) => `<option ${t === r.type ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-        <label class="field"><span>TTL</span><select name="ttl">${TTLS.map(([v, l]) => `<option value="${v}" ${v === r.ttl ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="field"><span>TTL</span><select name="ttl">${ttls.map(([v, l]) => `<option value="${v}" ${v === r.ttl ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       </div>
       <label class="field"><span>Name</span>
         <input name="name" value="${esc(rec ? shortName(r.name, z.name) : "")}" placeholder="@ for ${esc(z.name)}" required autocapitalize="off" spellcheck="false">
@@ -415,6 +431,10 @@ function recordSheet(z, rec, redraw) {
       <button class="btn primary" id="save">${rec ? "Save" : "Add record"}</button>
     </div>`);
   const f = $("#rf");
+  if (rec) {
+    $("#copy-value").onclick = () => copyText(f.content.value);
+    $("#duplicate").onclick = () => recordSheet(z, null, redraw, rec);
+  }
   const sync = () => {
     const t = f.type.value;
     const proxiable = PROXIABLE.has(t);
@@ -775,6 +795,7 @@ const sheet = $("#sheet"), backdrop = $("#backdrop");
 function openSheet(html) {
   sheet.innerHTML = `<div class="grab"></div>${html}`;
   sheet.hidden = backdrop.hidden = false;
+  sheet.scrollTop = 0;
   requestAnimationFrame(() => requestAnimationFrame(() => { sheet.classList.add("open"); backdrop.classList.add("open"); }));
 }
 
@@ -823,6 +844,10 @@ function toast(msg, error = false) {
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => {});
 render();
 
+function editableRule(rule) {
+  return ["block", "managed_challenge"].includes(rule.action) && !rule.action_parameters;
+}
+
 async function loadFirewall(z, container) {
   let rules;
   try {
@@ -832,13 +857,17 @@ async function loadFirewall(z, container) {
     return;
   }
   container.innerHTML = `<ul class="card list">${rules.map((r, i) => {
-    const editable = ["block", "managed_challenge"].includes(r.action) && !r.action_parameters;
-    return `<li><button class="row" style="width:100%;text-align:left" data-rule="${i}" ${editable ? "" : "disabled"}>
-      <span class="label" style="overflow-wrap:anywhere"><b>${esc(r.description || r.action)}</b>
-      <span>${r.enabled === false ? "Off" : "On"} · ${esc(r.action.replaceAll("_", " "))}${editable ? "" : " · Read only"}</span>
-      <code>${esc(r.expression)}</code></span>${editable ? ICONS.chev : ""}</button></li>`;
+    const active = r.enabled !== false;
+    const action = r.action.replaceAll("_", " ");
+    return `<li><button class="row waf-rule" data-rule="${i}">
+      <span class="waf-summary">
+        <b>${esc(r.description || r.expression)}</b>
+        <span class="waf-meta"><span class="badge ${active ? "good" : ""}">${active ? "On" : "Off"}</span>
+          ${esc(action[0].toUpperCase() + action.slice(1))}${editableRule(r) ? "" : " · Read only"}
+        </span>
+      </span>${ICONS.chev}</button></li>`;
   }).join("") || '<li class="empty">No custom rules yet</li>'}</ul>
-    <button class="btn" data-rule="new">Add custom rule</button>`;
+    <button class="btn block waf-add" data-rule="new">Add custom rule</button>`;
   container.onclick = e => {
     const button = e.target.closest("[data-rule]");
     if (button) firewallSheet(z, container, rules[button.dataset.rule]);
@@ -846,12 +875,42 @@ async function loadFirewall(z, container) {
 }
 
 function firewallSheet(z, container, rule) {
+  if (rule && !editableRule(rule)) {
+    openSheet(`<h2>Custom rule</h2><div class="form waf-detail">
+      <b>${esc(rule.description || rule.action)}</b>
+      <label class="field"><span>Cloudflare expression · Read only</span>
+        <textarea readonly spellcheck="false">${esc(rule.expression)}</textarea></label>
+      <button class="btn" id="waf-close">Done</button></div>`);
+    $("#waf-close").onclick = closeSheet;
+    return;
+  }
   openSheet(`<h2>${rule ? "Edit" : "Add"} custom rule</h2>
-    <form class="form" id="waf-form">
-      <label class="field"><span>Name</span><input name="description" required></label>
+    <form class="form waf-detail" id="waf-form">
+      <label class="field"><span>Name</span><textarea name="description" rows="2" required></textarea></label>
+      <details class="condition">
+        <summary>Build a condition</summary>
+        <div class="condition-fields">
+          <label class="field"><span>Match</span><select id="match-kind">
+            <option value="prefix">Path starts with</option>
+            <option value="path">Path equals</option>
+            <option value="host">Hostname equals</option>
+            <option value="agent">User agent contains</option>
+            <option value="country">Country code equals</option>
+            <option value="ip">Source IP equals</option>
+            <option value="regex">Path matches regex</option>
+          </select></label>
+          <label class="field"><span>Value</span><input id="match-value" placeholder="/admin/" autocapitalize="off" spellcheck="false"></label>
+          <div class="two">
+            <select id="join" aria-label="Combine with existing expression"><option value="and">AND</option><option value="or">OR</option></select>
+            <button type="button" class="btn" id="append">Insert</button>
+          </div>
+        </div>
+      </details>
       <label class="field"><span>Cloudflare expression</span>
         <textarea name="expression" required maxlength="4096" autocapitalize="off" spellcheck="false" placeholder='starts_with(http.request.uri.path, "/admin/")'></textarea></label>
-      <p class="hint">Regex requires Business or Enterprise. Example<br><code>http.request.uri.path matches r"^/admin(/|$)"</code></p>
+      <button class="btn" type="button" id="copy-rule">Copy expression</button>
+      <details class="hint"><summary>Regex example · Business or Enterprise</summary>
+        <code>http.request.uri.path matches r"^/admin(/|$)"</code></details>
       <label class="field"><span>Action</span><select name="action"><option value="managed_challenge">Managed Challenge</option><option value="block">Block</option></select></label>
       <label><input type="checkbox" name="enabled"> Enable immediately</label>
       <button class="btn primary">Save rule</button>
@@ -862,11 +921,18 @@ function firewallSheet(z, container, rule) {
     for (const key of ["description", "expression", "action"]) fields[key].value = rule[key] || "";
     fields.enabled.checked = rule.enabled !== false;
   }
+  bindConditionBuilder(fields.expression, z.name);
+  $("#copy-rule").onclick = () => copyText(fields.expression.value);
   form.onsubmit = async e => {
     e.preventDefault();
+    if ($("#match-value").value.trim()) {
+      $(".condition").open = true;
+      $("#match-value").focus();
+      return toast("Insert or clear the pending condition first", true);
+    }
     const body = { ...Object.fromEntries(new FormData(form)), enabled: fields.enabled.checked, id: rule?.id };
     if (body.enabled && !confirm(`Apply ${body.action.replaceAll("_", " ")} to matching requests on ${z.name} now?`)) return;
-    const save = $("button", form);
+    const save = $(".primary", form);
     save.disabled = true;
     try {
       await api(`zones/${z.id}/firewall`, { method: "POST", body });
@@ -874,5 +940,62 @@ function firewallSheet(z, container, rule) {
       toast("Rule saved");
       loadFirewall(z, container);
     } catch (err) { toast(err.message, true); save.disabled = false; }
+  };
+}
+
+async function copyText(value) {
+  if (!value) return toast("Nothing to copy", true);
+  try {
+    await navigator.clipboard.writeText(value);
+    toast("Copied");
+  } catch {
+    toast("Clipboard unavailable. Select the text to copy it.", true);
+  }
+}
+
+function buildCondition(kind, value) {
+  const quoted = JSON.stringify(value);
+  switch (kind) {
+    case "prefix": return `starts_with(http.request.uri.path, ${quoted})`;
+    case "path": return `http.request.uri.path eq ${quoted}`;
+    case "host": return `http.host eq ${JSON.stringify(value.toLowerCase())}`;
+    case "agent": return `lower(http.user_agent) contains ${JSON.stringify(value.toLowerCase())}`;
+    case "country":
+      if (!/^[a-z]{2}$/i.test(value)) throw new Error("Enter a two-letter country code");
+      return `ip.src.country eq "${value.toUpperCase()}"`;
+    case "ip":
+      if (!/^[0-9a-f:.]+$/i.test(value) || !/[.:]/.test(value)) throw new Error("Enter one IPv4 or IPv6 address");
+      return `ip.src eq ${value}`;
+    case "regex": {
+      let hashes = "";
+      while (value.includes('"' + hashes)) hashes += "#";
+      return `http.request.uri.path matches r${hashes}"${value}"${hashes}`;
+    }
+  }
+}
+
+function bindConditionBuilder(expression, host) {
+  const kind = $("#match-kind"), input = $("#match-value"), join = $("#join");
+  const examples = { prefix: "/admin/", path: "/login", host, agent: "ExampleBot", country: "NL", ip: "192.0.2.1", regex: "^/admin(/|$)" };
+  kind.onchange = () => { input.placeholder = examples[kind.value]; };
+
+  const sync = () => { join.disabled = !expression.value.trim(); };
+  expression.oninput = sync;
+  sync();
+  $("#append").onclick = () => {
+    const value = input.value.trim(), existing = expression.value.trim();
+    if (!value) return input.focus();
+    try {
+      const condition = buildCondition(kind.value, value);
+      const next = existing ? `(${existing}) ${join.value} (${condition})` : condition;
+      if (next.length > expression.maxLength) return toast("Expression exceeds 4096 characters", true);
+      expression.value = next;
+      input.value = "";
+      sync();
+      expression.scrollTop = expression.scrollHeight;
+    } catch (err) { toast(err.message, true); }
+  };
+  input.onkeydown = e => {
+    if (e.key === "Enter") { e.preventDefault(); $("#append").click(); }
   };
 }
