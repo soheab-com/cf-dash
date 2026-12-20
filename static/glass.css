@@ -19,6 +19,7 @@
   --muted: #60616b;
   --blue: #0063d8;
   --orange: var(--blue);
+  --orange-text: var(--orange);
   --orange-soft: #e0eeff;
   --good: #087c3e;
   --line: #dedee4;

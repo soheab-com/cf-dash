@@ -7,10 +7,12 @@
   --bg: #f4f4f5;
   --card: #ffffff;
   --text: #1d1f20;
-  --muted: #6b6f76;
+  --muted: #5f636a;
   --line: #e4e4e7;
-  --good: #16803c;
-  --bad: #c62828;
+  --good: #12692f;
+  --bad: #b3261e;
+  /* Orange as text needs to be darker than the brand orange to stay readable on light backgrounds. */
+  --orange-text: #b54d00;
   --chip: #f1f1f3;
   --shadow: 0 1px 2px rgb(0 0 0 / .05), 0 4px 16px rgb(0 0 0 / .04);
   --radius: 16px;
@@ -27,9 +29,10 @@
     --line: #2c2c31;
     --chip: #26262b;
     --orange-soft: #3a2513;
+    --orange-text: var(--orange);
     --blue: #6ea8ff;
     --good: #4ade80;
-    --bad: #f87171;
+    --bad: #ff8a8a;
     --shadow: none;
   }
 }
@@ -96,7 +99,7 @@ main { max-width: 760px; margin: 0 auto; padding: 8px 16px 24px; }
 
 .badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--chip); color: var(--muted); }
 .badge.good { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
-.badge.warn { color: var(--orange); background: var(--orange-soft); }
+.badge.warn { color: var(--orange-text); background: var(--orange-soft); }
 .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 /* search + chips */
@@ -148,7 +151,7 @@ main { max-width: 760px; margin: 0 auto; padding: 8px 16px 24px; }
 
 /* buttons */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 46px; padding: 0 18px; border-radius: 12px; border: 0; font-weight: 600; background: var(--chip); text-decoration: none; color: var(--text); }
-.btn.primary { background: var(--orange); color: #fff; }
+.btn.primary { background: var(--orange); color: #1d1f20; }
 .btn.primary:active { background: #e06d0c; }
 .btn.danger { color: var(--bad); }
 .btn.block { width: 100%; }
@@ -220,7 +223,7 @@ main { max-width: 760px; margin: 0 auto; padding: 8px 16px 24px; }
   border-top: 1px solid var(--line);
 }
 .tabs button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border: 0; background: none; color: var(--muted); font-size: 11px; font-weight: 600; border-radius: 12px; }
-.tabs button[aria-current="page"] { color: var(--orange); }
+.tabs button[aria-current="page"] { color: var(--orange-text); }
 .tabs svg { width: 24px; height: 24px; }
 
 /* sheet */
@@ -516,3 +519,34 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
 .audit-filters .actions { flex-wrap: wrap; }
 .audit-filters .actions .btn { white-space: nowrap; min-width: 140px; }
 .audit-filters .field select { text-overflow: ellipsis; }
+
+/* ---------- accessibility ---------- */
+/* Buttons used as list rows: no browser button chrome (dark mode otherwise paints them grey). */
+button.row { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; width: 100%; text-align: start; }
+button.row:active { background: var(--chip); }
+
+/* One visible focus ring for keyboard users, in every design. */
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.list :is(button, a):focus-visible, .zone:focus-visible { outline-offset: -3px; border-radius: 12px; }
+.switch:has(input:focus-visible) span { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.skip-link { position: fixed; left: 12px; top: calc(var(--safe-t) + 8px); z-index: 100; padding: 10px 16px; border-radius: 12px; background: var(--text); color: var(--bg); font-weight: 600; text-decoration: none; transform: translateY(-200%); }
+.skip-link:focus { transform: none; }
+
+.sheet-close { position: absolute; top: 8px; right: 10px; width: 44px; height: 44px; color: var(--muted); }
+.sheet-close svg { width: 20px; height: 20px; }
+.sheet h2 { padding-right: 56px; }
+
+/* Windows High Contrast and other forced color modes. */
+@media (forced-colors: active) {
+  .card, .sheet, .btn, .chip, .chip-radio, .badge, .search, .cf-status, .toast, .bulkbar { border: 1px solid CanvasText; }
+  .btn.primary, .chip[aria-pressed=true], .chip-radio:has(input:checked) { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .switch span { border: 1px solid CanvasText; }
+  .switch input:checked + span { background: Highlight; }
+  .switch input:checked + span::after { background: HighlightText; }
+  .badge::before, .cf-status .dot { forced-color-adjust: none; background: CanvasText; }
+  .tabs button[aria-current="page"] { color: Highlight; text-decoration: underline; }
+  :focus-visible { outline-color: Highlight; }
+  svg { forced-color-adjust: auto; }
+}
+#view:focus { outline: none; }

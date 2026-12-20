@@ -47,6 +47,7 @@
   --line: color-mix(in srgb, var(--seed) 14%, #e8e7eb);
   --chip: color-mix(in srgb, var(--seed) 11%, white);
   --orange: var(--primary);
+  --orange-text: var(--orange);
   --orange-soft: var(--tone);
   --blue: var(--primary);
   --radius: 26px;

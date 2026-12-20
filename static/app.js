@@ -20,11 +20,15 @@ const ICONS = {
   ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
   log: '<svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>',
   more: '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   code: '<svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v7"/></svg>',
   tunnel: '<svg viewBox="0 0 24 24"><path d="M3 20V11a9 9 0 0 1 18 0v9M7 20v-8a5 5 0 0 1 10 0v8M3 20h18"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
 };
+// Icons are decorative; buttons carry their own text or aria-label.
+for (const key of Object.keys(ICONS)) ICONS[key] = ICONS[key].replace("<svg ", '<svg aria-hidden="true" focusable="false" ');
+
 const LOGO = '<svg viewBox="0 0 512 512"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbad41"/><stop offset="1" stop-color="#f6821f"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#lg)"/><path fill="#fff" d="M150 330h222a52 52 0 0 0 6-103.6A84 84 0 0 0 220 198a62 62 0 0 0-92 58 38 38 0 0 0 22 74z"/></svg>';
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -718,7 +722,7 @@ function trafficDashboard(rows) {
     }).join("");
   return `<div class="metrics">${metrics}</div>
     <div class="card trend"></div>
-    <div class="section-title">Cache performance</div><div class="card cache-summary">${cache}</div>`;
+    <h2 class="section-title">Cache performance</h2><div class="card cache-summary">${cache}</div>`;
 }
 
 function drawTrend(rows, days) {
@@ -759,7 +763,7 @@ function drawTrend(rows, days) {
     </div>
     <div class="axis">${ticks.map(i => `<span>${label(i)}</span>`).join("")}</div>
     </div>
-    <div class="trend-foot">${rows.length} ${hourly ? "complete hours" : "days · today so far"} · Drag to inspect</div>`;
+    <div class="trend-foot">${rows.length} ${hourly ? (rows.length === 1 ? "complete hour" : "complete hours") : (rows.length === 1 ? "day · today so far" : "days · today so far")} · Drag to inspect</div>`;
   const input = $("input", panel), marker = $(".marker", panel);
   const show = i => {
     const value = values[i];
@@ -800,7 +804,7 @@ async function zoneOverview(z, keep) {
   view.innerHTML = `
     <div class="range chips">${[1, 7, 30].map((d) => `<button class="chip" data-d="${d}" aria-pressed="${d === state.days}">${d === 1 ? "24 hours" : `${d} days`}</button>`).join("")}</div>
     <div id="traffic"></div>
-    <div class="section-title">Domain</div>
+    <h2 class="section-title">Domain</h2>
     <div class="card"><dl class="kv">
       <dt>Status</dt><dd>${statusBadge(z)}</dd>
       <dt>Nameservers</dt><dd>${z.name_servers.map(esc).join("<br>")}</dd>
@@ -809,7 +813,7 @@ async function zoneOverview(z, keep) {
     </dl>
     <ul class="list" style="border-top:1px solid var(--line)"><li class="row">
       <span class="label"><b>Pause Cloudflare</b><span>${z.paused ? "Paused. Traffic goes straight to your server, without proxy, cache or protection." : "Send traffic straight to your server. DNS keeps working."}</span></span>
-      <span class="switch"><input type="checkbox" id="pause" ${z.paused ? "checked" : ""} aria-label="Pause Cloudflare"><span></span></span>
+      <span class="switch"><input type="checkbox" role="switch" id="pause" ${z.paused ? "checked" : ""} aria-label="Pause Cloudflare"><span></span></span>
     </li></ul></div>
     <h2 class="section-title">Recent changes from this app</h2>
     <ul class="card list activity" aria-busy="true"><li><div class="skeleton"></div></li></ul>
@@ -1114,7 +1118,7 @@ function recordSheet(z, rec, redraw, draft = null) {
       <label class="field" id="prio-field"><span>Priority</span><input name="priority" type="number" min="0" max="65535" value="${r.priority ?? 10}"></label>
       <label class="inline-switch" id="proxy-field">
         <span><b>Proxy through Cloudflare</b><small>Hides your server's IP and turns on caching and protection</small></span>
-        <span class="switch"><input type="checkbox" name="proxied" ${r.proxied ? "checked" : ""}><span></span></span>
+        <span class="switch"><input type="checkbox" role="switch" name="proxied" ${r.proxied ? "checked" : ""}><span></span></span>
       </label>
       <label class="field"><span>Note</span><input name="comment" value="${esc(r.comment || "")}" placeholder="Optional, only you see this" maxlength="500"></label>
     </form>
@@ -1177,7 +1181,7 @@ function importSheet(z) {
       <label class="field"><span>Zone file</span><input type="file" name="file" accept=".txt,.zone,.bind,.db,text/plain" required style="padding:10px;height:auto"></label>
       <label class="inline-switch">
         <span><b>Proxy imported records</b><small>Only A, AAAA and CNAME records can be proxied</small></span>
-        <span class="switch"><input type="checkbox" name="proxied"><span></span></span>
+        <span class="switch"><input type="checkbox" role="switch" name="proxied"><span></span></span>
       </label>
     </form>
     <div class="actions"><button class="btn primary" id="imgo">Import</button></div>`);
@@ -1247,9 +1251,9 @@ function redirectSheet(z, rule) {
         ${[[301, "301 · Permanent"], [302, "302 · Temporary"], [307, "307 · Temporary, keeps method"], [308, "308 · Permanent, keeps method"]].map(([v, l]) => `<option value="${v}" ${v === r.status_code ? "selected" : ""}>${l}</option>`).join("")}
       </select></label>
       <label class="inline-switch"><span><b>Keep query string</b><small>?utm=… comes along to the new URL</small></span>
-        <span class="switch"><input type="checkbox" name="preserve_query" ${r.preserve_query ? "checked" : ""}><span></span></span></label>
+        <span class="switch"><input type="checkbox" role="switch" name="preserve_query" ${r.preserve_query ? "checked" : ""}><span></span></span></label>
       <label class="inline-switch"><span><b>On</b></span>
-        <span class="switch"><input type="checkbox" name="enabled" ${r.enabled ? "checked" : ""}><span></span></span></label>
+        <span class="switch"><input type="checkbox" role="switch" name="enabled" ${r.enabled ? "checked" : ""}><span></span></span></label>
       <label class="field"><span>Note</span><input name="description" value="${esc(rule ? r.description : "")}" placeholder="Optional" maxlength="500"></label>
     </form>
     <div class="actions">
@@ -1306,7 +1310,7 @@ async function saveSetting(z, key, value, el) {
 function toggleRow(z, s, key, title, desc, on = "on", off = "off") {
   if (!s[key]) return "";
   return `<li class="row"><span class="label"><b>${title}</b><span>${desc}</span></span>
-    <span class="switch"><input type="checkbox" data-toggle="${key}" data-on="${on}" data-off="${off}" ${s[key].value === on ? "checked" : ""} ${s[key].editable ? "" : "disabled"} aria-label="${title}"><span></span></span></li>`;
+    <span class="switch"><input type="checkbox" role="switch" data-toggle="${key}" data-on="${on}" data-off="${off}" ${s[key].value === on ? "checked" : ""} ${s[key].editable ? "" : "disabled"} aria-label="${title}"><span></span></span></li>`;
 }
 
 function selectRow(s, key, title, desc, options) {
@@ -1340,19 +1344,19 @@ const SSL_MODES = [
 async function zoneSsl(z) {
   const s = await loadSettings(z);
   view.innerHTML = `
-    <div class="section-title">Encryption mode</div>
+    <h2 class="section-title">Encryption mode</h2>
     <div class="card"><div class="seg" id="ssl">${SSL_MODES.map(([v, l, d]) => `<button data-v="${v}" aria-pressed="${s.ssl?.value === v}"><b>${l}</b><span>${d}</span></button>`).join("")}</div></div>
     <p class="hint">Full (strict) is the safest choice when your server has a valid certificate.</p>
-    <div class="section-title">HTTPS</div>
+    <h2 class="section-title">HTTPS</h2>
     <ul class="card list">
       ${toggleRow(z, s, "always_use_https", "Always use HTTPS", "Redirect every HTTP request to HTTPS")}
       ${toggleRow(z, s, "automatic_https_rewrites", "Automatic HTTPS rewrites", "Fix http:// links on your pages")}
       ${toggleRow(z, s, "tls_1_3", "TLS 1.3", "Faster, more secure handshakes", "on", "off")}
       ${selectRow(s, "min_tls_version", "Minimum TLS version", "Older clients below this can't connect", [["1.0", "TLS 1.0"], ["1.1", "TLS 1.1"], ["1.2", "TLS 1.2"], ["1.3", "TLS 1.3"]])}
     </ul>
-    <div class="section-title">Certificates</div>
+    <h2 class="section-title">Certificates</h2>
     <ul class="card list" id="certs"><li><div class="skeleton"></div></li></ul>
-    <div class="section-title">DNSSEC</div>
+    <h2 class="section-title">DNSSEC</h2>
     <div class="card" id="dnssec"><div class="skeleton"></div></div>`;
   loadCerts(z);
   loadDnssec(z);
@@ -1391,7 +1395,7 @@ async function loadDnssec(z) {
     const on = d.status === "active", pending = d.status === "pending";
     el.innerHTML = `
       <div class="row"><span class="label"><b>DNSSEC</b><span>${on ? "On. Lookups for this domain are signed." : pending ? "Waiting for the DS record at your registrar." : "Signs DNS answers so they can't be faked."}</span></span>
-        <span class="switch"><input type="checkbox" id="dsec" ${on || pending ? "checked" : ""} aria-label="DNSSEC"><span></span></span></div>
+        <span class="switch"><input type="checkbox" role="switch" id="dsec" ${on || pending ? "checked" : ""} aria-label="DNSSEC"><span></span></span></div>
       ${d.ds && (on || pending) ? `<div style="padding:0 16px 14px"><p class="hint" style="margin:0 0 8px">${pending ? "Add this DS record at your registrar to finish:" : "DS record at your registrar:"}</p>
         <div class="field"><textarea readonly rows="3">${esc(d.ds)}</textarea></div>
         <button class="btn" id="dscopy" style="margin-top:8px">${ICONS.copy} Copy DS record</button></div>` : ""}`;
@@ -1416,14 +1420,14 @@ async function zoneCaching(z) {
     <div class="card purge" id="purge-card" aria-busy="true">${loadingRows(1)}</div>
     <h2 class="section-title" id="recent-title" hidden>Recent purges</h2>
     <ul class="card list" id="recent-purges" aria-labelledby="recent-title" hidden></ul>
-    <div class="section-title">Settings</div>
+    <h2 class="section-title">Settings</h2>
     <ul class="card list">
       ${toggleRow(z, s, "development_mode", "Development mode", dev?.value === "on" && dev.time_remaining ? `Bypasses the cache · ${Math.ceil(dev.time_remaining / 60)} min left` : "Bypass the cache for 3 hours while you work")}
       ${selectRow(s, "cache_level", "Caching level", "How query strings affect caching", [["basic", "No query string"], ["simplified", "Ignore query string"], ["aggressive", "Standard"]])}
       ${selectRow(s, "browser_cache_ttl", "Browser cache TTL", "How long browsers keep files", [[0, "Respect headers"], [1800, "30 minutes"], [3600, "1 hour"], [14400, "4 hours"], [28800, "8 hours"], [86400, "1 day"], [604800, "1 week"], [2678400, "1 month"], [31536000, "1 year"]])}
       ${toggleRow(z, s, "always_online", "Always Online", "Show a cached copy when your server is down")}
     </ul>
-    <div class="section-title">Speed</div>
+    <h2 class="section-title">Speed</h2>
     <ul class="card list">
       ${toggleRow(z, s, "brotli", "Brotli", "Smaller files for browsers that support it")}
       ${toggleRow(z, s, "early_hints", "Early Hints", "Let browsers start loading assets sooner")}
@@ -1523,10 +1527,10 @@ async function zoneSecurity(z) {
     <div class="card" style="${ua ? "border-color:var(--orange);background:var(--orange-soft)" : ""}">
       <div class="row">
         <span class="label"><b>Under Attack mode</b><span>${ua ? "On. Visitors see a short check before the site loads." : "Use it when the site is being flooded. Visitors get a short browser check."}</span></span>
-        <span class="switch"><input type="checkbox" id="uam" ${s.security_level?.editable ? "" : "disabled"} ${ua ? "checked" : ""} aria-label="Under Attack mode"><span></span></span>
+        <span class="switch"><input type="checkbox" role="switch" id="uam" ${s.security_level?.editable ? "" : "disabled"} ${ua ? "checked" : ""} aria-label="Under Attack mode"><span></span></span>
       </div>
     </div>
-    <div class="section-title">Settings</div>
+    <h2 class="section-title">Settings</h2>
     <ul class="card list">
       ${selectRow(s, "security_level", "Security level", "How easily visitors get challenged", [["essentially_off", "Essentially off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["under_attack", "Under attack"]])}
       ${toggleRow(z, s, "browser_check", "Browser Integrity Check", "Check request headers for signs of abusive bots. Some API clients may be blocked.")}
@@ -1578,7 +1582,7 @@ async function loadBots(z, container) {
   }
   container.innerHTML = `<div class="card"><div class="row">
     <span class="label" id="bfm-label"><b>Bot Fight Mode</b><span>Challenge requests that look like known bots. It can't be skipped by WAF rules, so it may block API clients and monitoring.</span></span>
-    <span class="switch"><input type="checkbox" id="bfm" ${bots.enabled ? "checked" : ""} aria-labelledby="bfm-label"><span></span></span>
+    <span class="switch"><input type="checkbox" role="switch" id="bfm" ${bots.enabled ? "checked" : ""} aria-labelledby="bfm-label"><span></span></span>
   </div></div>`;
   reveal(container);
   $("#bfm", container).onchange = async (e) => {
@@ -1884,7 +1888,7 @@ async function renderTools(section = "add") {
   const zones = await loadZones();
   view.innerHTML = `
     <div class="range chips tool-tabs" role="tablist" aria-label="Bulk tools">${TOOL_TABS.map(([k, label]) =>
-      `<button class="chip" role="tab" id="tool-${k}" aria-controls="tool-panel" aria-selected="${k === section}" aria-pressed="${k === section}" tabindex="${k === section ? 0 : -1}" data-tool="${k}">${label}</button>`).join("")}</div>
+      `<button class="chip" role="tab" id="tool-${k}" aria-controls="tool-panel" aria-selected="${k === section}" tabindex="${k === section ? 0 : -1}" data-tool="${k}">${label}</button>`).join("")}</div>
     <section id="tool-panel" role="tabpanel" aria-labelledby="tool-${section}"></section>`;
   const tabs = [...view.querySelectorAll("[data-tool]")];
   view.querySelector(".tool-tabs").onclick = e => {
@@ -1952,7 +1956,7 @@ function recordRowHtml(r = { type: "A", name: "", content: "", ttl: 1, proxied: 
     <label class="field"><span>Content</span><textarea name="content" rows="2" required autocapitalize="off" spellcheck="false">${esc(r.content)}</textarea></label>
     <label class="field" data-prio><span>Priority</span><input name="priority" type="number" min="0" max="65535" value="${r.priority ?? 10}"></label>
     <label class="inline-switch" data-proxy><span><b>Proxy through Cloudflare</b></span>
-      <span class="switch"><input type="checkbox" role="switch" name="proxied" ${r.proxied ? "checked" : ""}><span></span></span></label>
+      <span class="switch"><input type="checkbox" role="switch" role="switch" name="proxied" ${r.proxied ? "checked" : ""}><span></span></span></label>
     <button type="button" class="btn danger" data-remove>Remove record ${i + 1}</button>
   </fieldset>`;
 }
@@ -2298,6 +2302,17 @@ function saveAsTemplate(z, records) {
 // ---------- sheet + toast ----------
 
 const sheet = $("#sheet"), backdrop = $("#backdrop");
+// Keep Tab inside an open sheet.
+sheet.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  const items = [...sheet.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])')]
+    .filter(el => el.offsetParent !== null || el === document.activeElement);
+  if (!items.length) return;
+  const first = items[0], last = items.at(-1);
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === sheet)) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+
 
 // Keep writes independent from route cancellation. A late response must never
 // close a different editor or render a previous zone over the current one.
@@ -2325,8 +2340,19 @@ function openSheet(html) {
   cancelAnimationFrame(sheetFrame);
   if (!sheet.contains(document.activeElement)) previousFocus = document.activeElement;
   onSheetClose = null;
-  sheet.innerHTML = `<div class="grab"></div>${html}`;
-  sheet.setAttribute("aria-label", $("h2", sheet)?.textContent || "Details");
+  sheet.innerHTML = `<div class="grab" aria-hidden="true"></div>
+    <button class="icon-btn sheet-close" type="button" aria-label="Close">${ICONS.close}</button>${html}`;
+  const heading = $("h2", sheet);
+  if (heading) {
+    heading.id ||= "sheet-title";
+    sheet.setAttribute("aria-labelledby", heading.id);
+    sheet.removeAttribute("aria-label");
+  } else {
+    sheet.removeAttribute("aria-labelledby");
+    sheet.setAttribute("aria-label", "Details");
+  }
+  $(".sheet-close", sheet).onclick = closeSheet;
+  setBackgroundInert(true);
   sheet.hidden = backdrop.hidden = false;
   sheet.scrollTop = 0;
   sheet.tabIndex = -1;
@@ -2339,6 +2365,19 @@ function openSheet(html) {
   else sheetFrame = requestAnimationFrame(() => { sheetFrame = requestAnimationFrame(open); });
 }
 
+// While a sheet is open, everything behind it is inert: not focusable, not read out.
+let madeInert = [];
+function setBackgroundInert(on) {
+  if (on) {
+    if (madeInert.length) return;
+    madeInert = [...document.body.children].filter(el => el !== sheet && el !== backdrop && !el.matches("#toast, .live, script, dialog") && !el.inert);
+    for (const el of madeInert) el.inert = true;
+  } else {
+    for (const el of madeInert) el.inert = false;
+    madeInert = [];
+  }
+}
+
 function closeSheet() {
   if (sheet.hidden) return;
   cancelAnimationFrame(sheetFrame);
@@ -2346,6 +2385,7 @@ function closeSheet() {
   sheet.classList.remove("open");
   backdrop.classList.remove("open");
   resetDrag();
+  setBackgroundInert(false);
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
   previousFocus = null;
   const after = onSheetClose;
@@ -2356,7 +2396,12 @@ function closeSheet() {
   else sheetTimer = setTimeout(hide, 320);
 }
 backdrop.onclick = closeSheet;
-addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
+addEventListener("keydown", e => {
+  if (e.key === "Escape" && !sheet.hidden) { e.preventDefault(); closeSheet(); return; }
+  const fake = e.target.closest?.('[role="button"]:not(button)');
+  if (fake && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); fake.click(); }
+});
+$("#skip").onclick = () => { view.focus(); view.scrollIntoView(); };
 
 // Drag only the handle so scrolling a long editor never moves the entire sheet.
 let drag;
@@ -2382,12 +2427,20 @@ sheet.addEventListener("pointerup", e => {
 sheet.addEventListener("lostpointercapture", resetDrag);
 
 let toastTimer, toastHide;
+// Screen reader announcements. Errors interrupt; everything else waits its turn.
+function announce(msg, urgent = false) {
+  const region = $(urgent ? "#sr-alert" : "#sr-status");
+  region.textContent = "";
+  setTimeout(() => { region.textContent = msg; }, 50);
+}
+
 function toast(msg, error = false) {
   const t = $("#toast");
   clearTimeout(toastTimer);
   clearTimeout(toastHide);
   t.textContent = msg;
   t.classList.toggle("error", error);
+  announce(msg, error);
   t.hidden = false;
   requestAnimationFrame(() => t.classList.add("show"));
   toastTimer = setTimeout(() => {
