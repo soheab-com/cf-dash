@@ -18,6 +18,9 @@ const ICONS = {
   copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  more: '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg>',
+  code: '<svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>',
+  pin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v7"/></svg>',
   tunnel: '<svg viewBox="0 0 24 24"><path d="M3 20V11a9 9 0 0 1 18 0v9M7 20v-8a5 5 0 0 1 10 0v8M3 20h18"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
 };
@@ -270,11 +273,104 @@ function zoneRow(z) {
   return `<li class="zone-item"><button class="zone" data-id="${z.id}">
       <span class="fav" aria-hidden="true">${esc(z.name[0].toUpperCase())}</span>
       <span class="meta">
-        <span class="name">${esc(z.name)}</span>
+        <span class="name">${z.pinned ? `<span class="pinned" title="Pinned">${ICONS.pin}<span class="visually-hidden">Pinned: </span></span>` : ""}${esc(z.name)}</span>
         <span class="sub">${esc(z.plan.name)} · ${esc(connectionCount() > 1 ? z.connection_label : z.account.name)}</span>
       </span>
-      ${statusBadge(z)}${ICONS.chev}
-    </button></li>`;
+      ${statusBadge(z)}
+    </button><button class="icon-btn zone-more" data-more="${z.id}" aria-haspopup="dialog" aria-label="Quick actions for ${esc(z.name)}">${ICONS.more}</button></li>`;
+}
+
+// ---------- Cloudflare status (cloudflarestatus.com, cached by the server) ----------
+
+const CF_STATUS = { none: "good", minor: "warn", maintenance: "warn", major: "bad", critical: "bad", unknown: "" };
+
+async function loadCfStatus(el) {
+  if (!state.cfStatus || Date.now() - state.cfStatus.at > 120000) {
+    try {
+      state.cfStatus = { at: Date.now(), data: await api("cloudflare-status") };
+    } catch { return; }
+  }
+  if (!el.isConnected) return;
+  const { indicator, description, incidents, url } = state.cfStatus.data;
+  const first = incidents[0];
+  el.innerHTML = `<a class="cf-status ${CF_STATUS[indicator] ?? ""}" href="${esc(first?.shortlink || url)}" target="_blank" rel="noopener">
+    <span class="dot" aria-hidden="true"></span>
+    <span class="text"><span class="visually-hidden">Cloudflare status: </span>${esc(first ? first.name : description)}${incidents.length > 1 ? ` <small>+${incidents.length - 1} more</small>` : ""}</span>
+    ${ICONS.ext}<span class="visually-hidden"> (opens cloudflarestatus.com in a new tab)</span></a>`;
+  el.hidden = false;
+}
+
+// ---------- per-zone quick actions ----------
+
+async function setPinned(z, pinned) {
+  try {
+    await api(`zones/${z.id}/pin`, { method: "PUT", body: { pinned } });
+  } catch (err) { toast(err.message, true); return; }
+  z.pinned = pinned;
+  if (state.zone[z.id]) state.zone[z.id].pinned = pinned;
+  if (state.zones) {
+    const order = state.zones.filter(x => x.pinned).concat(state.zones.filter(x => !x.pinned));
+    state.zones.splice(0, state.zones.length, ...order);
+  }
+  toast(pinned ? `Pinned ${z.name}` : `Unpinned ${z.name}`);
+}
+
+async function quickActions(z, onDone) {
+  openSheet(`<h2 id="sheet-title">${esc(z.name)}</h2>
+    <div class="form"><p class="hint" style="margin:-6px 0 4px">Quick actions</p>
+    <div id="qa" aria-busy="true">${loadingRows(4)}</div></div>`);
+  const box = $("#qa");
+  let s;
+  try { s = await loadSettings(z); } catch (err) { s = {}; if (err.name === "AbortError") return; }
+  if (!box.isConnected) return;
+  box.removeAttribute("aria-busy");
+  const ua = s.security_level?.value === "under_attack";
+  const dev = s.development_mode?.value === "on";
+  const actions = [
+    ["pin", ICONS.pin, z.pinned ? "Unpin" : "Pin to top", z.pinned ? "Move it back in with the other domains" : "Keep this domain at the top of the list", null],
+    ["purge", ICONS.bolt, "Purge everything", "Clear all cached files. Your server sees more traffic for a while.", `Purge everything cached for ${z.name}?`],
+    ...(s.security_level ? [["uam", ICONS.shield, ua ? "Turn off Under Attack mode" : "Turn on Under Attack mode",
+      ua ? "Back to medium security. Visitors stop seeing the check." : "Every visitor sees a short browser check.",
+      ua ? `Turn off Under Attack mode for ${z.name}?` : `Turn on Under Attack mode for ${z.name}? Every visitor gets a browser check first.`]] : []),
+    ...(s.development_mode ? [["dev", ICONS.code, dev ? "Turn off development mode" : "Turn on development mode",
+      dev ? "Use the cache again." : "Bypass the cache for 3 hours.",
+      dev ? null : `Turn on development mode for ${z.name}? Visitors bypass the cache for 3 hours.`]] : []),
+    ["pause", ICONS.cloud, z.paused ? "Resume Cloudflare" : "Pause Cloudflare",
+      z.paused ? "Proxy, cache and protection come back." : "Traffic goes straight to your server. Its IP becomes visible.",
+      z.paused ? `Resume Cloudflare for ${z.name}?` : `Pause Cloudflare for ${z.name}? Your server's IP becomes visible.`],
+  ];
+  box.innerHTML = `<ul class="card list quick-actions">${actions.map(([key, icon, label, help]) => `
+    <li><button class="row" data-qa="${key}" aria-describedby="qa-${key}">
+      <span class="qa-icon" aria-hidden="true">${icon}</span>
+      <span class="label"><b>${label}</b><span id="qa-${key}">${help}</span></span></button></li>`).join("")}</ul>
+    <a class="btn block" href="#/zone/${z.id}/overview">Open ${esc(z.name)}</a>`;
+  $("a", box).onclick = () => closeSheet();
+  box.onclick = async (e) => {
+    const b = e.target.closest("[data-qa]");
+    if (!b) return;
+    const [key, , label, , ask] = actions.find(a => a[0] === b.dataset.qa);
+    if (ask && !confirm(ask)) return;
+    setBusy(b, true);
+    try {
+      switch (key) {
+        case "pin": closeSheet(); await setPinned(z, !z.pinned); break;
+        case "purge": await api(`zones/${z.id}/purge`, { method: "POST", body: { everything: true } }); toast("Cache purged"); closeSheet(); break;
+        case "uam": if (await saveSetting(z, "security_level", ua ? "medium" : "under_attack")) closeSheet(); break;
+        case "dev": if (await saveSetting(z, "development_mode", dev ? "off" : "on")) closeSheet(); break;
+        case "pause": {
+          const upd = await api(`zones/${z.id}/pause`, { method: "PATCH", body: { paused: !z.paused } });
+          Object.assign(z, { paused: upd.paused });
+          if (state.zone[z.id]) state.zone[z.id].paused = upd.paused;
+          toast(upd.paused ? "Paused" : "Cloudflare is back on");
+          closeSheet();
+          break;
+        }
+      }
+      onDone?.();
+    } catch (err) {
+      toast(err.message || `${label} failed`, true);
+    } finally { if (b.isConnected) setBusy(b, false); }
+  };
 }
 
 async function renderZones(refresh = false) {
@@ -286,6 +382,7 @@ async function renderZones(refresh = false) {
   const conns = state.connection.connections;
   if (!conns.some(c => String(c.id) === state.zoneConn)) state.zoneConn = "all";
   view.innerHTML = `
+    <div id="cf-status" hidden></div>
     <label class="search">${ICONS.search}<span class="visually-hidden">Search domains</span><input id="zq" type="search" placeholder="Search domains" autocomplete="off"></label>
     ${n > 1 ? `<div class="chips" id="zc" role="group" aria-label="Show domains from">
       <button class="chip" data-c="all" aria-pressed="${state.zoneConn === "all"}">All</button>
@@ -307,9 +404,12 @@ async function renderZones(refresh = false) {
   const draw = () => {
     const q = $("#zq").value.trim().toLowerCase();
     const list = zones.filter(z => z.name.includes(q) && (state.zoneConn === "all" || String(z.connection_id) === state.zoneConn));
-    const groups = n > 1 && state.zoneConn === "all"
-      ? conns.map(c => [c.label, list.filter(z => z.connection_id === c.id)]).filter(([, zs]) => zs.length)
-      : [["", list]];
+    const pinned = list.filter(z => z.pinned);
+    const rest = list.filter(z => !z.pinned);
+    const groups = (n > 1 && state.zoneConn === "all"
+      ? conns.map(c => [c.label, rest.filter(z => z.connection_id === c.id)])
+      : [[pinned.length ? "All domains" : "", rest]]).filter(([, zs]) => zs.length);
+    if (pinned.length) groups.unshift(["Pinned", pinned]);
     $("#zl").innerHTML = list.length ? groups.map(([label, zs]) => `
       ${label ? `<h2 class="section-title">${esc(label)}</h2>` : ""}
       <ul class="card list zones" ${label ? `aria-label="${esc(label)}"` : 'aria-label="Domains"'}>${zs.map(zoneRow).join("")}</ul>`).join("")
@@ -364,12 +464,19 @@ async function renderZones(refresh = false) {
     draw();
   });
   view.onclick = (e) => {
+    const more = e.target.closest("[data-more]");
+    if (more) return quickActions(state.zone[more.dataset.more], () => {
+      if (!$("#zl")) return;
+      draw();
+      $(`[data-more="${more.dataset.more}"]`)?.focus();
+    });
     const b = e.target.closest(".zone");
     if (b) return go(`#/zone/${b.dataset.id}/overview`);
     if (e.target.closest("[data-fix]")) openSettings("connection");
   };
   $("#settings-btn").onclick = () => openSettings("connection");
   draw();
+  loadCfStatus($("#cf-status"));
 }
 
 function statusBadge(z) {

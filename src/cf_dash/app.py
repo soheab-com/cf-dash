@@ -25,6 +25,7 @@ from litestar.datastructures import State
 from litestar.di import Provide
 from litestar.exceptions import NotFoundException, PermissionDeniedException
 from litestar.middleware import ASGIMiddleware
+from litestar.params import FromPath
 from litestar.response import File
 from litestar.types import ASGIApp, Receive, Scope, Send
 
@@ -35,6 +36,7 @@ from .routes.activity import ActivityController
 from .routes.bulk import CrossZoneController, ZoneBulkController
 from .routes.connections import ConnectionController, OAuthController
 from .routes.deps import provide_workspace
+from .routes.home import PinController, StatusController
 from .routes.search import SearchController
 from .routes.security import SecurityController
 from .routes.templates import TemplateController
@@ -67,7 +69,7 @@ async def service_worker() -> Response[bytes]:
 
 
 @get("/static/{path:path}", include_in_schema=False)
-async def static_file(path: Path) -> File:
+async def static_file(path: FromPath[Path]) -> File:
     """Serve a file from static/, never anything outside it."""
     target = await anyio.Path(STATIC / str(path).lstrip("/")).resolve()
     if not target.is_relative_to(STATIC) or not await target.is_file():
@@ -153,6 +155,8 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             CrossZoneController,
             TemplateController,
             TunnelController,
+            PinController,
+            StatusController,
             SecurityController,
             index,
             service_worker,

@@ -106,6 +106,21 @@ class FakeCloudflare:
             ACCOUNT2: [],
         }
         self.access_rules = {ZONE: [], ZONE2: []}
+        self.status_calls = 0
+        self.status: dict | None = {
+            "page": {"id": "p", "name": "Cloudflare"},
+            "status": {"indicator": "minor", "description": "Minor Service Outage"},
+            "components": [],
+            "incidents": [
+                {
+                    "name": "Delays in Amsterdam",
+                    "status": "investigating",
+                    "impact": "minor",
+                    "shortlink": "https://stspg.io/x",
+                },
+                {"name": "Old thing", "status": "resolved", "impact": "none", "shortlink": ""},
+            ],
+        }
         self.fight_mode = {ZONE: False, ZONE2: False}
         self.tunnel_config = {
             "ingress": [
@@ -119,6 +134,11 @@ class FakeCloudflare:
         return f"{self.counter:032x}"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.cloudflarestatus.com":
+            self.status_calls += 1
+            if self.status is None:
+                return httpx.Response(503, text="down")
+            return httpx.Response(200, json=self.status)
         path = request.url.path.removeprefix("/client/v4")
         body = (
             json.loads(request.content)
@@ -226,7 +246,14 @@ class FakeCloudflare:
             case "PATCH", r if r.startswith("/settings/"):
                 return ok({"id": r.split("/")[-1], "value": body["value"]})
             case "GET", "/settings":
-                return ok([{"id": "ssl", "value": "full"}, {"id": "not_shown", "value": "x"}])
+                return ok(
+                    [
+                        {"id": "ssl", "value": "full", "editable": True},
+                        {"id": "security_level", "value": "medium", "editable": True},
+                        {"id": "development_mode", "value": "off", "editable": True},
+                        {"id": "not_shown", "value": "x"},
+                    ]
+                )
             case "POST", "/purge_cache":
                 return ok({"id": zone_id})
             case _, r if r.startswith("/firewall/access_rules/rules") and self.denied(token, "access_rules"):

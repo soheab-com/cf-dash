@@ -688,4 +688,35 @@ async def exchange_code(
     return msgspec.json.decode(resp.content, type=OAuthTokens)
 
 
+# Cloudflare's own status page (Atlassian Statuspage). Public, no token.
+STATUS_URL = "https://www.cloudflarestatus.com/api/v2/summary.json"
+STATUS_PAGE = "https://www.cloudflarestatus.com"
+
+
+class StatusIndicator(msgspec.Struct):
+    indicator: str  # none | minor | major | critical | maintenance
+    description: str
+
+
+class StatusIncident(msgspec.Struct, kw_only=True):
+    name: str
+    status: str
+    impact: str = "none"
+    shortlink: str = ""
+    updated_at: str | None = None
+
+
+class StatusSummary(msgspec.Struct, kw_only=True):
+    status: StatusIndicator
+    incidents: list[StatusIncident] = msgspec.field(default_factory=list[StatusIncident])
+
+
+async def cloudflare_status(http: httpx.AsyncClient) -> StatusSummary:
+    """Fetch Cloudflare's status summary from cloudflarestatus.com."""
+    resp = await http.get(STATUS_URL, timeout=10)
+    if resp.is_error:
+        raise CloudflareError(resp.status_code, f"cloudflarestatus.com answered {resp.status_code}")
+    return msgspec.json.decode(resp.content, type=StatusSummary)
+
+
 TokenKind = Literal["token", "oauth"]

@@ -67,7 +67,7 @@ async def test_security_toggle(client, key):
 async def test_settings_are_filtered(client):
     await connect(client)
     s = (await client.get(f"/api/zones/{ZONE}/settings")).json()
-    assert set(s) == {"ssl"}
+    assert set(s) == {"ssl", "security_level", "development_mode"}
     r = await client.patch(f"/api/zones/{ZONE}/settings/not_shown", json={"value": "on"}, headers=H)
     assert r.status_code == 404
 

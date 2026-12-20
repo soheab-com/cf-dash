@@ -21,7 +21,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from . import cloudflare as cfapi
-from .cloudflare import Cloudflare, CloudflareError, DnsRecord, NotConnected, RateLimiter, Zone
+from .cloudflare import Cloudflare, CloudflareError, DnsRecord, NotConnected, RateLimiter, StatusSummary, Zone
 from .config import Settings
 from .models import Change, Connection, ZoneLink, orm_registry
 
@@ -150,6 +150,7 @@ class Hub:
     # Typing "exam", "examp", "exampl" repeats work; each answer is kept for a few seconds.
     searches: Cached[str, SearchResult] = field(default_factory=lambda: Cached[str, SearchResult](15, 256))
     names: dict[str, str] = field(default_factory=dict[str, str])
+    status: Cached[str, StatusSummary] = field(default_factory=lambda: Cached[str, StatusSummary](120, 4))
 
     def limiter(self, connection_id: int) -> RateLimiter:
         return self.limiters.setdefault(connection_id, RateLimiter())
@@ -320,6 +321,7 @@ class Workspace:
                     )
                 )
         await self.session.commit()
+        out.sort(key=lambda e: not e.pinned)  # stable: pinned first, otherwise Cloudflare's order
         return ZoneList(zones=out, errors=errors)
 
     async def link(self, zone_id: str) -> ZoneLink:

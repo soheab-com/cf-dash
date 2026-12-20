@@ -471,3 +471,24 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
 .events time { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .events .event > b { font-size: 14px; font-weight: 500; }
 .events .hint { margin: 0; }
+
+/* home: pins, quick actions, Cloudflare status */
+.zone-item { display: flex; align-items: center; }
+.zone-item .zone { flex: 1; min-width: 0; padding-right: 4px; }
+.zone-more { flex: none; width: 48px; height: 48px; margin-right: 4px; color: var(--muted); }
+.zone-more svg { width: 22px; height: 22px; }
+.zone .pinned svg { width: 14px; height: 14px; vertical-align: -1px; margin-right: 4px; color: var(--muted); }
+.quick-actions .row { width: 100%; text-align: start; gap: 14px; }
+.quick-actions .qa-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--chip); }
+.quick-actions .qa-icon svg { width: 20px; height: 20px; }
+.quick-actions + .btn { margin-top: 12px; }
+#cf-status { margin: 0 0 10px; }
+.cf-status { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 12px; border-radius: 99px; background: var(--chip); color: var(--text); text-decoration: none; font-size: 13px; width: fit-content; max-width: 100%; }
+.cf-status .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-status svg { width: 14px; height: 14px; flex: none; color: var(--muted); }
+.cf-status .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+.cf-status.good .dot { background: #22a559; }
+.cf-status.warn .dot { background: #f59e0b; }
+.cf-status.bad { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.cf-status.bad .dot { background: #e5484d; }
+.cf-status:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
