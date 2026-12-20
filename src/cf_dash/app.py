@@ -63,6 +63,7 @@ STATIC = Path(__file__).resolve().parents[2] / "static"
 SETTINGS = frozenset({
     "ssl", "always_use_https", "min_tls_version", "automatic_https_rewrites", "tls_1_3",
     "security_level", "development_mode", "cache_level", "browser_cache_ttl", "ipv6",
+    "browser_check", "email_obfuscation", "hotlink_protection",
     "brotli", "early_hints", "http3", "0rtt", "always_online",
 })
 
@@ -102,6 +103,14 @@ class DnsRecordPatch(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=T
     proxied: bool | None = None
     priority: Annotated[int, msgspec.Meta(ge=0, le=65535)] | None = None
     comment: Annotated[str, msgspec.Meta(max_length=500)] | None = None
+
+
+class FirewallIn(msgspec.Struct, forbid_unknown_fields=True):
+    description: Annotated[str, msgspec.Meta(min_length=1)]
+    expression: Annotated[str, msgspec.Meta(min_length=1, max_length=4096)]
+    action: Literal["managed_challenge", "block"]
+    enabled: bool
+    id: Annotated[str, msgspec.Meta(pattern=r"^[0-9a-f]{32}$")] | None = None
 
 
 class SettingIn(msgspec.Struct, forbid_unknown_fields=True):
@@ -451,6 +460,20 @@ class ZoneController(Controller):
         result = await cf.import_dns(zone_id, data.file.filename or "zone.txt", content, data.proxied)
         await log_change(change_service, await zone_names.get(cf, zone_id), "dns.import", f"{result.recs_added} of {result.total_records_parsed} records added")
         return result
+
+    @get("/{zone_id:str}/firewall")
+    async def firewall(self, cf: NamedDependency[Cloudflare], zone_id: ZoneId) -> list[dict]:
+        return (await cf.firewall_ruleset(zone_id)).get("rules", [])
+
+    @post("/{zone_id:str}/firewall")
+    async def save_firewall(
+        self, cf: NamedDependency[Cloudflare], zone_id: ZoneId, data: JSONBody[FirewallIn],
+        zone_names: NamedDependency[ZoneNames], change_service: NamedDependency[ChangeService],
+    ) -> Ok:
+        await cf.save_firewall_rule(zone_id, msgspec.to_builtins(data))
+        await log_change(change_service, await zone_names.get(cf, zone_id), "firewall",
+                         f"{data.description} · {data.action} · enabled={data.enabled}")
+        return Ok()
 
     # redirects
 

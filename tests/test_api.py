@@ -48,6 +48,13 @@ class FakeCloudflare:
                 return ok([RECORD], result_info={"page": 1, "total_pages": 1})
             case "PATCH", p if p == f"/zones/{ZONE}/dns_records/{REC}":
                 return ok({**RECORD, **body})
+            case "POST", p if p == f"/zones/{ZONE}/rulesets":
+                assert body["phase"] == "http_request_firewall_custom"
+                self.rules = [{**body["rules"][0], "id": RULE}]
+                return ok({"id": "r" * 32, "rules": self.rules})
+            case "PATCH", p if p.endswith(f"/rules/{RULE}"):
+                self.rules[0].update(body)
+                return ok({"id": "r" * 32, "rules": self.rules})
             case "GET", p if p.endswith("/entrypoint"):
                 if not self.rules:
                     return httpx.Response(404, json={"success": False, "errors": [{"message": "not found"}]})
@@ -55,6 +62,8 @@ class FakeCloudflare:
             case "PUT", p if p.endswith("/entrypoint"):
                 self.rules = [{**r, "id": r.get("id") or RULE} for r in body["rules"]]
                 return ok({"id": "r" * 32, "rules": self.rules})
+            case "PATCH", p if p.startswith(f"/zones/{ZONE}/settings/"):
+                return ok({"id": p.split("/")[-1], "value": body["value"]})
             case "GET", p if p == f"/zones/{ZONE}/settings":
                 return ok([{"id": "ssl", "value": "full"}, {"id": "not_shown", "value": "x"}])
         return httpx.Response(404, json={"success": False, "errors": [{"message": f"unmocked {path}"}]})
@@ -124,6 +133,14 @@ async def test_dns_validation(client):
     assert r.status_code in (400, 404)
 
 
+@pytest.mark.parametrize("key", ["browser_check", "email_obfuscation", "hotlink_protection"])
+async def test_security_toggle(client, key):
+    await connect(client)
+    for value in ("on", "off"):
+        r = await client.patch(f"/api/zones/{ZONE}/settings/{key}", json={"value": value}, headers=H)
+        assert r.json()["value"] == value
+
+
 async def test_settings_are_filtered(client):
     await connect(client)
     s = (await client.get(f"/api/zones/{ZONE}/settings")).json()
@@ -148,3 +165,15 @@ async def test_pause(client):
     await connect(client)
     r = await client.patch(f"/api/zones/{ZONE}/pause", json={"paused": True}, headers=H)
     assert r.json()["paused"] is True
+
+
+async def test_custom_rule(client):
+    await connect(client)
+    path = f"/api/zones/{ZONE}/firewall"
+    rule = {"description": "Admin", "expression": 'http.request.uri.path matches r"^/admin(/|$)"',
+            "action": "managed_challenge", "enabled": False}
+    assert (await client.post(path, headers=H, json=rule)).status_code == 201
+    assert (await client.get(path)).json() == [{**rule, "id": RULE}]
+    rule.update(id=RULE, enabled=True)
+    assert (await client.post(path, headers=H, json=rule)).status_code == 201
+    assert (await client.get(path)).json() == [rule]

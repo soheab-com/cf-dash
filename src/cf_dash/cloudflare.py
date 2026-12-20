@@ -340,6 +340,29 @@ class Cloudflare:
             raise CloudflareError(resp.status_code, message)
         return msgspec.json.decode(resp.content, type=Envelope[ImportResult]).result
 
+    async def firewall_ruleset(self, zone_id: str) -> dict:
+        try:
+            return await self.call("GET", f"/zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint", dict)
+        except CloudflareError as exc:
+            if exc.status == 404:
+                return {}
+            raise
+
+    async def save_firewall_rule(self, zone_id: str, rule: dict) -> None:
+        current = await self.firewall_ruleset(zone_id)
+        path = f"/zones/{zone_id}/rulesets"
+        rule_id = rule.pop("id")
+        if rule_id:
+            if not any(r["id"] == rule_id for r in current.get("rules", [])):
+                raise CloudflareError(404, "Rule no longer exists")
+            await self.call("PATCH", f"{path}/{current['id']}/rules/{rule_id}", dict, json=rule)
+        elif current:
+            await self.call("POST", f"{path}/{current['id']}/rules", dict, json=rule)
+        else:
+            await self.call("POST", path, dict, json={
+                "name": "Custom rules", "kind": "zone", "phase": "http_request_firewall_custom", "rules": [rule],
+            })
+
     # redirect rules (single redirects live in the zone's dynamic redirect entry point ruleset)
     async def redirect_rules(self, zone_id: str) -> list[Rule]:
         try:

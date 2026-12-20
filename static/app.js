@@ -88,7 +88,7 @@ async function render() {
   const [, page, zoneId, tab] = location.hash.match(/^#\/(zone)?\/?([0-9a-f]{32})?\/?(\w+)?/) || [];
   try {
     if (state.connection === undefined) state.connection = await api("connection");
-    if (!state.connection.connected) return renderConnect();
+    if (!state.connection.connected || location.hash === "#/token") return renderConnect();
     if (page === "zone" && zoneId) return await renderZone(zoneId, tab || "overview");
     return await renderZones();
   } catch (e) {
@@ -117,7 +117,7 @@ function renderConnect() {
       <div class="or">or use an API token</div>` : `<div class="section-title">Use an API token</div>`}
     <div class="card steps">
       <div class="step"><div>
-        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zones, DNS, zone settings, cache purge, analytics and certificates. For redirects, also add Zone → Single Redirect → Edit before you save the token.</span></p>
+        <p><b>Create a token</b><br><span class="hint" style="margin:0">The link opens Cloudflare with the right permissions already ticked: zones, DNS, zone settings, cache purge, analytics and certificates. For custom security rules, add Zone → Zone WAF → Edit. For redirects, also add Zone → Single Redirect → Edit before you save the token.</span></p>
         <a class="btn" href="${esc(c.token_url)}" target="_blank" rel="noopener">${ICONS.ext} Create token on Cloudflare</a>
       </div></div>
       <div class="step"><div>
@@ -135,7 +135,7 @@ function renderConnect() {
     btn.disabled = true; btn.textContent = "Checking…";
     try {
       await api("connection/token", { method: "POST", body: { token: e.target.token.value } });
-      state.connection = undefined;
+      Object.assign(state, { connection: undefined, zones: null, dns: {}, settings: {}, zone: {}, redirects: {} });
       history.replaceState(null, "", location.pathname + "#/");
       toast("Connected");
       render();
@@ -310,7 +310,7 @@ async function zoneOverview(z) {
   };
 }
 
-const actionLabel = (a) => ({ "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record", setting: "Setting", purge: "Cache purged", "dns.import": "Imported records", redirect: "Redirect", zone: "Domain" })[a] || a;
+const actionLabel = (a) => ({ "dns.create": "Added record", "dns.update": "Edited record", "dns.delete": "Deleted record", setting: "Setting", purge: "Cache purged", "dns.import": "Imported records", firewall: "Custom rule", redirect: "Redirect", zone: "Domain" })[a] || a;
 
 function timeAgo(iso) {
   const s = (Date.now() - new Date(iso)) / 1000;
@@ -615,6 +615,7 @@ function bindSettings(z) {
       const raw = t.value;
       const ok = await saveSetting(z, t.dataset.select, /^\d+$/.test(raw) ? +raw : raw, t);
       if (!ok) t.value = state.settings[z.id][t.dataset.select].value;
+      else if (t.dataset.select === "security_level" && t.isConnected) zoneSecurity(z);
     }
   };
 }
@@ -747,13 +748,18 @@ async function zoneSecurity(z) {
     <div class="card" style="${ua ? "border-color:var(--orange);background:var(--orange-soft)" : ""}">
       <div class="row">
         <span class="label"><b>Under Attack mode</b><span>${ua ? "On. Visitors see a short check before the site loads." : "Use it when the site is being flooded. Visitors get a short browser check."}</span></span>
-        <span class="switch"><input type="checkbox" id="uam" ${ua ? "checked" : ""} aria-label="Under Attack mode"><span></span></span>
+        <span class="switch"><input type="checkbox" id="uam" ${s.security_level?.editable ? "" : "disabled"} ${ua ? "checked" : ""} aria-label="Under Attack mode"><span></span></span>
       </div>
     </div>
     <div class="section-title">Settings</div>
     <ul class="card list">
       ${selectRow(s, "security_level", "Security level", "How easily visitors get challenged", [["essentially_off", "Essentially off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["under_attack", "Under attack"]])}
+      ${toggleRow(z, s, "browser_check", "Browser Integrity Check", "Check request headers for signs of abusive bots. Some API clients may be blocked.")}
+      ${toggleRow(z, s, "email_obfuscation", "Email address obfuscation", "Hide email addresses in HTML from scrapers while keeping them visible to visitors.")}
+      ${toggleRow(z, s, "hotlink_protection", "Hotlink protection", "Block other sites from embedding your images. This can affect previews and feeds.")}
     </ul>`;
+  view.insertAdjacentHTML("beforeend", '<div class="section-title">Custom WAF rules</div><div id="waf">Loading…</div>');
+  loadFirewall(z, $("#waf"));
   $("#uam").onchange = async (e) => {
     const on = e.target.checked;
     if (await saveSetting(z, "security_level", on ? "under_attack" : "medium", e.target)) zoneSecurity(z);
@@ -816,3 +822,57 @@ function toast(msg, error = false) {
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(() => {});
 render();
+
+async function loadFirewall(z, container) {
+  let rules;
+  try {
+    rules = await api(`zones/${z.id}/firewall`);
+  } catch (err) {
+    container.innerHTML = `<p class="hint">${esc(err.message)} · Check Zone WAF permissions.</p>`;
+    return;
+  }
+  container.innerHTML = `<ul class="card list">${rules.map((r, i) => {
+    const editable = ["block", "managed_challenge"].includes(r.action) && !r.action_parameters;
+    return `<li><button class="row" style="width:100%;text-align:left" data-rule="${i}" ${editable ? "" : "disabled"}>
+      <span class="label" style="overflow-wrap:anywhere"><b>${esc(r.description || r.action)}</b>
+      <span>${r.enabled === false ? "Off" : "On"} · ${esc(r.action.replaceAll("_", " "))}${editable ? "" : " · Read only"}</span>
+      <code>${esc(r.expression)}</code></span>${editable ? ICONS.chev : ""}</button></li>`;
+  }).join("") || '<li class="empty">No custom rules yet</li>'}</ul>
+    <button class="btn" data-rule="new">Add custom rule</button>`;
+  container.onclick = e => {
+    const button = e.target.closest("[data-rule]");
+    if (button) firewallSheet(z, container, rules[button.dataset.rule]);
+  };
+}
+
+function firewallSheet(z, container, rule) {
+  openSheet(`<h2>${rule ? "Edit" : "Add"} custom rule</h2>
+    <form class="form" id="waf-form">
+      <label class="field"><span>Name</span><input name="description" required></label>
+      <label class="field"><span>Cloudflare expression</span>
+        <textarea name="expression" required maxlength="4096" autocapitalize="off" spellcheck="false" placeholder='starts_with(http.request.uri.path, "/admin/")'></textarea></label>
+      <p class="hint">Regex requires Business or Enterprise. Example<br><code>http.request.uri.path matches r"^/admin(/|$)"</code></p>
+      <label class="field"><span>Action</span><select name="action"><option value="managed_challenge">Managed Challenge</option><option value="block">Block</option></select></label>
+      <label><input type="checkbox" name="enabled"> Enable immediately</label>
+      <button class="btn primary">Save rule</button>
+    </form>`);
+  const form = $("#waf-form");
+  const fields = form.elements;
+  if (rule) {
+    for (const key of ["description", "expression", "action"]) fields[key].value = rule[key] || "";
+    fields.enabled.checked = rule.enabled !== false;
+  }
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const body = { ...Object.fromEntries(new FormData(form)), enabled: fields.enabled.checked, id: rule?.id };
+    if (body.enabled && !confirm(`Apply ${body.action.replaceAll("_", " ")} to matching requests on ${z.name} now?`)) return;
+    const save = $("button", form);
+    save.disabled = true;
+    try {
+      await api(`zones/${z.id}/firewall`, { method: "POST", body });
+      if (form.isConnected) closeSheet();
+      toast("Rule saved");
+      loadFirewall(z, container);
+    } catch (err) { toast(err.message, true); save.disabled = false; }
+  };
+}
